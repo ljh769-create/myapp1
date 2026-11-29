@@ -16,11 +16,31 @@ const TG_CHAT = process.env.TELEGRAM_CHAT_ID || '';
 const TG_API = process.env.TELEGRAM_API_BASE || 'https://api.telegram.org';
 const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
 const CLINIC_NAME = process.env.CLINIC_NAME || '';
+const reply = require('./reply');
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 let reviews = [];
 try { reviews = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { reviews = []; }
+
+// ---- 네이버 리뷰 답글 관리 데이터 ----
+const NAVER_FILE = path.join(DATA_DIR, 'naver.json');
+let naver = [];
+try { naver = JSON.parse(fs.readFileSync(NAVER_FILE, 'utf8')); } catch { naver = []; }
+function saveNaver() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = NAVER_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(naver, null, 2));
+  fs.renameSync(tmp, NAVER_FILE);
+}
+const recentReplies = (excludeId) => naver
+  .filter((x) => x.id !== excludeId && (x.status === 'approved' || x.status === 'posted'))
+  .slice(-30).map((x) => x.finalText || x.draft);
+const hashText = (t) => crypto.createHash('sha256').update(t.replace(/\s+/g, '')).digest('hex').slice(0, 16);
+const cleanResponder = (r) => ({
+  name: str(r && r.name, 20) || '원장',
+  tone: reply.TONES.includes(r && r.tone) ? r.tone : 'warm',
+});
 
 function save() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -196,6 +216,60 @@ async function handleApi(req, res, url) {
 
     if (req.method === 'GET' && p === '/api/admin/reviews') {
       return send(res, 200, reviews.map(({ tokenHash, ...r }) => r).reverse());
+    }
+    // ---- 네이버 리뷰 답글 ----
+    if (p === '/api/admin/naver' && req.method === 'GET') {
+      return send(res, 200, { aiEnabled: reply.aiEnabled(), items: naver.slice().reverse() });
+    }
+    if (p === '/api/admin/naver' && req.method === 'POST') {
+      const b = await readBody(req, 100_000);
+      const responder = cleanResponder(b.responder);
+      const texts = (Array.isArray(b.reviews) ? b.reviews : []).slice(0, 10).map((t) => str(t, 2000)).filter((t) => t.length >= 5);
+      if (!texts.length) return send(res, 400, { error: '리뷰 내용을 붙여넣어 주세요. (5자 이상)' });
+      const created = [], duplicates = [];
+      for (const text of texts) {
+        const h = hashText(text);
+        if (naver.some((x) => x.hash === h)) { duplicates.push(text.slice(0, 30)); continue; }
+        const d = await reply.generateDraft(text, responder, recentReplies());
+        const item = {
+          id: crypto.randomBytes(6).toString('hex'), hash: h, createdAt: new Date().toISOString(),
+          reviewText: text, responder, draft: d.text, finalText: d.text, source: d.source,
+          flags: reply.checkDraft(d.text, recentReplies()), reviewInfo: reply.analyzeReview(text),
+          status: 'draft', postedAt: null,
+        };
+        naver.push(item); created.push(item);
+      }
+      saveNaver();
+      return send(res, 201, { created, duplicates });
+    }
+    const nm = p.match(/^\/api\/admin\/naver\/([a-f0-9]+)$/);
+    if (nm) {
+      const it = naver.find((x) => x.id === nm[1]);
+      if (!it) return send(res, 404, { error: 'not found' });
+      if (req.method === 'DELETE') { naver = naver.filter((x) => x !== it); saveNaver(); return send(res, 200, { ok: true }); }
+      if (req.method === 'PATCH') {
+        const b = await readBody(req, 20_000);
+        if (it.status === 'posted' && !b.reopen) return send(res, 409, { error: '이미 등록한 답글이에요. 중복 등록을 막기 위해 수정할 수 없어요.' });
+        if (b.responder) it.responder = cleanResponder(b.responder);
+        if (b.regenerate) {
+          const d = await reply.generateDraft(it.reviewText, it.responder, recentReplies(it.id));
+          it.draft = it.finalText = d.text; it.source = d.source; it.status = 'draft';
+        }
+        if (typeof b.finalText === 'string') { it.finalText = str(b.finalText, 1500); if (it.status === 'approved') it.status = 'draft'; }
+        it.flags = reply.checkDraft(it.finalText, recentReplies(it.id));
+        if (b.status) {
+          if (!['draft', 'approved', 'hold', 'posted'].includes(b.status)) return send(res, 400, { error: 'bad status' });
+          if (b.status === 'approved' || b.status === 'posted') {
+            if (it.flags.some((f) => f.level === 'high') && !b.force) {
+              return send(res, 422, { error: '경고(빨간색)가 남아 있어요. 내용을 고치거나, 확인했다고 체크한 뒤 승인해 주세요.', flags: it.flags });
+            }
+            if (b.status === 'posted' && it.status !== 'approved') return send(res, 409, { error: '먼저 승인해 주세요.' });
+          }
+          it.status = b.status; it.postedAt = b.status === 'posted' ? new Date().toISOString() : null;
+        }
+        saveNaver();
+        return send(res, 200, it);
+      }
     }
     const m = p.match(/^\/api\/admin\/reviews\/([a-f0-9]+)$/);
     if (m) {

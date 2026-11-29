@@ -21,6 +21,8 @@ services:
         sync: false          # 선택: 알림 받을 직원방 ID
       - key: CLINIC_NAME
         sync: false          # 화면에 표시할 한의원 이름 (배포 시 입력)
+      - key: ANTHROPIC_API_KEY
+        sync: false          # 선택: 네이버 답글 초안을 AI(Claude)로 생성. 비우면 규칙 기반(외부 전송 없음)
       - key: DATA_DIR
         value: /var/data
     disk:

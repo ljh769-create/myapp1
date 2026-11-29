@@ -178,13 +178,13 @@
   }
 
   function draw() {
-    const tabs = [['summary', '📊 요약'], ['list', `💬 후기 (${reviews.length})`], ['qr', '📱 QR 코드']];
+    const tabs = [['summary', '📊 요약'], ['list', `💬 후기 (${reviews.length})`], ['naver', '🗨 네이버 답글'], ['qr', '📱 QR 코드']];
     root.replaceChildren(h('div', { class: 'wrap' },
       h('div', { class: 'top' }, h('h1', {}, `🌿 ${C.name} 후기 관리`),
         h('div', { class: 'row' }, h('button', { class: 'sbtn', onclick: csv }, '엑셀(CSV) 내보내기'),
           h('button', { class: 'sbtn', onclick: () => { sessionStorage.removeItem(TK); token = ''; login(); } }, '로그아웃'))),
       h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { tab = k; draw(); } }, l))),
-      tab === 'summary' ? summary() : tab === 'list' ? list() : qrTab()));
+      tab === 'summary' ? summary() : tab === 'list' ? list() : tab === 'naver' ? window.NaverTab({ h, api }) : qrTab()));
     const poster = root.querySelector('.poster'); if (poster) root.append(poster);
   }
 

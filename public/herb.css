@@ -69,3 +69,18 @@ pre.sum{white-space:pre-wrap;background:#fff;border:1px solid var(--line);border
 .lowrow td{background:#fff4f2}
 .cand{margin-top:6px}.cand button{font-size:14px;padding:6px 10px}
 .thumbs{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.thumbs img{width:72px;height:72px;object-fit:cover;border-radius:8px}.thumbs small{width:100%;color:var(--mut)}
+
+/* 네이버 리뷰 답글 탭 */
+.nv .panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.nv .panel h3{margin:0 0 6px}
+.nv textarea{width:100%;box-sizing:border-box;font:inherit;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;background:#fff}
+.nv select{font:inherit;padding:9px;border-radius:10px;border:1.5px solid var(--line);background:#fff}
+.nv .sub{color:var(--mut);font-size:14px;margin:0 0 8px}
+.nv .q{margin:8px 0;white-space:pre-wrap;word-break:break-word}
+.nv .q small{display:block;color:var(--mut)}
+.nv .flag{font-size:14px;border-radius:10px;padding:8px 10px;margin:6px 0;word-break:keep-all}
+.nv .flag.high{background:#fde8e6;color:#8c1d18}
+.nv .flag.medium{background:#fff3cd;color:#664d03}
+.nv .flag.ok{background:var(--gl);color:var(--gd)}
+.nv .nvmeta{font-size:13px;color:var(--mut);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.nv .hcard.draft{border-left-color:#e0b400}.nv .hcard.approved{border-left-color:#4a7fb5}.nv .hcard.posted{border-left-color:var(--g)}

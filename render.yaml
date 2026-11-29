@@ -37,6 +37,8 @@ services:
         sync: false          # 승인된 '조제 사진 안내' 템플릿 ID
       - key: ALIMTALK_TPL_FOLLOWUP
         sync: false          # 승인된 '복용 안부 + 설문' 템플릿 ID
+      - key: NAVER_APPROVERS
+        sync: false          # 선택: 네이버 답글을 승인할 수 있는 직원 이름 (쉼표 구분). 비우면 모두 가능
       - key: ANTHROPIC_API_KEY
         sync: false          # 선택: 차트·처방전 사진으로 카드 채우기 (Claude API 키)
       - key: CLINIC_NAME

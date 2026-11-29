@@ -58,7 +58,7 @@ const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && 
 // 외부(텔레그램)로 나가는 이름은 가립니다: 김철수 → 김○수
 const maskName = (n) => (n.length <= 1 ? n : n.length === 2 ? n[0] + '○' : n[0] + '○'.repeat(n.length - 2) + n[n.length - 1]);
 
-module.exports = function createHerb({ dataDir, password, secret, send, readBody, limited, safeEq, clinicName = '', publicUrl = '', notify = null }) {
+module.exports = function createHerb({ dataDir, password, secret, send, readBody, limited, safeEq, clinicName = '', publicUrl = '', notify = null, extra = null }) {
   const FILE = path.join(dataDir, 'herb.json');
   let db;
   try { db = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { db = null; }
@@ -416,6 +416,7 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
 
     const by = actorOf(req);
+    if (extra && p.startsWith('/api/herb/naver')) return extra(req, res, url, by);
     const needActor = () => { if (!by) { send(res, 400, { error: '먼저 본인 이름을 선택해 주세요.' }); return true; } return false; };
 
     if (req.method === 'GET' && p === '/api/herb/state') {

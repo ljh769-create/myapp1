@@ -149,7 +149,9 @@
     return data;
   }
 
+  window.HerbNaver && window.HerbNaver.init({ api: (m, u, b) => api(m, u, b), toast: (m, e) => toast(m, e), me });
   async function load() {
+    window.HerbNaver && window.HerbNaver.refresh();
     try { S = await api('GET', '/api/herb/state'); if (!document.querySelector('.sheet')) render(); openPending(); } catch (e) { if (localStorage.getItem(LS.token)) toast(e.message, true); }
   }
 
@@ -165,7 +167,7 @@
           <div class="me">지금 사용자: <b>${esc(me())}</b> · <a href="#" data-a="whoami">바꾸기</a></div>
         </div>
         <div class="htabs">
-          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['settings', '설정']]
+          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['settings', '설정']]
             .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
         </div>
         <div id="body"></div>
@@ -178,6 +180,7 @@
     if (tab === 'today') body.innerHTML = todayHTML();
     if (tab === 'stock') body.innerHTML = stockHTML();
     if (tab === 'patients') body.innerHTML = patientsHTML();
+    if (tab === 'naver') body.replaceChildren(window.HerbNaver.el());
     if (tab === 'settings') body.innerHTML = settingsHTML();
     if (tab === 'settings') pushStatus();
     const s = body.querySelector('.search');

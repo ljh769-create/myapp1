@@ -50,6 +50,37 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
   }
   // 예전 데이터 보정: 구분/최소수량/기록 필드, 기본 포장재 추가
   db.stockLog = db.stockLog || [];
+  db.herbs = db.herbs || [];       // 약재(원재료) 재고: {id,name,unit,qty,proper,price,use}
+  db.recipes = db.recipes || [];   // 처방 구성: {id,name,items:[{herb,dose}]}  dose = 1첩당 g
+  db.herbLog = db.herbLog || [];
+  const num = (v) => {
+    if (typeof v === 'number') return v;
+    const n = Number(String(v ?? '').replace(/[,\s]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  };
+  const r1 = (n) => Math.round(n * 100) / 100;
+  function herbChange(h, delta, by, reason) {
+    h.qty = r1((h.qty || 0) + delta); h.updatedAt = now(); h.by = by;
+    db.herbLog.push({ at: now(), by, id: h.id, name: h.name, delta: r1(delta), after: h.qty, reason });
+    if (db.herbLog.length > 5000) db.herbLog = db.herbLog.slice(-5000);
+  }
+  const findRecipe = (name) => {
+    const n = (name || '').replace(/\s/g, '');
+    return n ? db.recipes.find((r) => r.name.replace(/\s/g, '') === n) : null;
+  };
+  // 조제완료 때 처방 구성 × 첩수 만큼 약재 차감
+  function deductHerbs(o, by) {
+    const rc = findRecipe(o.formula);
+    if (!rc || !o.cheop) return '';
+    const miss = [];
+    for (const it of rc.items) {
+      const h = db.herbs.find((x) => x.name === it.herb);
+      if (!h) { miss.push(it.herb); continue; }
+      herbChange(h, -it.dose * o.cheop, by, `${o.patient} ${o.round || ''}회차 ${rc.name} ${o.cheop}첩`);
+    }
+    o.herbsDeducted = { recipe: rc.name, cheop: o.cheop, at: now() };
+    return ` [약재 차감: ${rc.name} ${o.cheop}첩${miss.length ? ', 미등록 약재 ' + miss.join('·') : ''}]`;
+  }
   for (const s of db.stock) { s.cat = s.cat || '탕약'; s.min = Number(s.min) || 0; }
   for (const [name, unit, qty] of DEFAULT_PACK) {
     if (!db.stock.some((x) => x.name === name)) db.stock.push({ id: rid(), name, qty, unit, cat: '포장재', min: 0, updatedAt: null, by: '' });
@@ -127,7 +158,7 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
     const needActor = () => { if (!by) { send(res, 400, { error: '먼저 본인 이름을 선택해 주세요.' }); return true; } return false; };
 
     if (req.method === 'GET' && p === '/api/herb/state') {
-      return send(res, 200, { orders: db.orders, stock: db.stock, stockLog: db.stockLog.slice(-60).reverse(), staff: db.staff, statuses: STATUSES, next: NEXT });
+      return send(res, 200, { orders: db.orders, stock: db.stock, stockLog: db.stockLog.slice(-60).reverse(), herbs: db.herbs, recipes: db.recipes, herbLog: db.herbLog.slice(-80).reverse(), staff: db.staff, statuses: STATUSES, next: NEXT });
     }
 
     if (req.method === 'PUT' && p === '/api/herb/staff') {
@@ -152,7 +183,7 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
         return send(res, 409, { error: `${patient}님 ${round}회차 카드가 이미 있어요 (${STATUSES[dup.status]}). 중복 조제 위험!`, dupId: dup.id });
       }
       const o = {
-        id: rid(), patient, formula: str(b.formula, 60), round, total,
+        id: rid(), patient, formula: str(b.formula, 60), round, total, cheop: int(b.cheop, 1, 200),
         delivery: ['택배', '직수', '내원'].includes(b.delivery) ? b.delivery : '택배',
         kind: ['자보', '비급여', '기타'].includes(b.kind) ? b.kind : '비급여',
         note: str(b.note, 300), assignee: '', location: '', sentAt: null,
@@ -198,13 +229,14 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
         if (to === 'rx_ready' && o.status === 'compounding') o.assignee = '';
         if (to === 'sent') o.sentAt = now();
         const used = (to === 'done' || to === 'sent') ? applyUse(o, b.use, by, to === 'done' ? '조제' : '발송') : [];
+        const herbTxt = (to === 'done' && o.status === 'compounding' && b.deductHerbs !== false && !o.herbsDeducted) ? deductHerbs(o, by) : '';
         const usedTxt = used.length ? ' [사용: ' + used.map((u) => `${u.name} ${u.qty}`).join(', ') + ']' : '';
-        log(o, by, to, str(b.note, 200) + usedTxt);
+        log(o, by, to, str(b.note, 200) + usedTxt + herbTxt);
         // 이번 회차를 보내면 다음 회차 카드를 '처방전 필요'로 자동 생성 (환자마다 매번 새로 만들 필요 없음)
         let nextCard = null;
         if (to === 'sent' && o.round && o.total && o.round < o.total && !dupOf(o.patient, o.round + 1)) {
           nextCard = {
-            id: rid(), patient: o.patient, formula: o.formula, round: o.round + 1, total: o.total,
+            id: rid(), patient: o.patient, formula: o.formula, round: o.round + 1, total: o.total, cheop: o.cheop,
             delivery: o.delivery, kind: o.kind, note: '', assignee: '', location: '', sentAt: null,
             status: 'need_rx', createdAt: now(), createdBy: by, updatedAt: now(), version: 1,
             history: [{ at: now(), by, from: null, to: 'need_rx', note: `${o.round}회차 발송 후 자동 생성` }],
@@ -226,6 +258,7 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
           o.round = r; changes.push('회차');
         }
         if (b.total !== undefined && int(b.total, 1, 99) !== o.total) { o.total = int(b.total, 1, 99); changes.push('총회차'); }
+        if (b.cheop !== undefined && int(b.cheop, 1, 200) !== o.cheop) { o.cheop = int(b.cheop, 1, 200); changes.push('첩수'); }
         if (['택배', '직수', '내원'].includes(b.delivery) && b.delivery !== o.delivery) { o.delivery = b.delivery; changes.push('수령방법'); }
         if (['자보', '비급여', '기타'].includes(b.kind) && b.kind !== o.kind) { o.kind = b.kind; changes.push('구분'); }
         if (typeof b.note === 'string' && str(b.note, 300) !== o.note) { o.note = str(b.note, 300); changes.push('메모'); }
@@ -289,6 +322,55 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
         return send(res, 200, s);
       }
       if (req.method === 'DELETE') { db.stock = db.stock.filter((x) => x.id !== s.id); save(); return send(res, 200, { ok: true }); }
+    }
+
+    // ---- 약재 재고 / 처방 구성 (엑셀 가져오기) ----
+    if (req.method === 'POST' && p === '/api/herb/herbs/import') {
+      if (needActor()) return;
+      const b = await readBody(req, 3_000_000);
+      if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 2000) return send(res, 400, { error: '가져올 줄이 없어요.' });
+      let added = 0, updated = 0;
+      for (const r of b.rows) {
+        const name = str(r.name, 40);
+        if (!name) continue;
+        let h = db.herbs.find((x) => x.name === name);
+        if (!h) { h = { id: rid(), name, unit: 'g', qty: 0, proper: 0, price: null, use: true, updatedAt: now(), by }; db.herbs.push(h); added++; } else updated++;
+        if (str(r.unit, 10)) h.unit = str(r.unit, 10);
+        if (num(r.proper) != null) h.proper = num(r.proper);
+        if (num(r.price) != null) h.price = num(r.price);
+        if (typeof r.use === 'boolean') h.use = r.use;
+        if (b.syncQty !== false && num(r.qty) != null && num(r.qty) !== h.qty) herbChange(h, num(r.qty) - (h.qty || 0), by, '엑셀 가져오기(재고 맞춤)');
+        h.updatedAt = now(); h.by = by;
+      }
+      save();
+      return send(res, 200, { added, updated, total: db.herbs.length });
+    }
+    if (req.method === 'POST' && p === '/api/herb/recipes/import') {
+      if (needActor()) return;
+      const b = await readBody(req, 3_000_000);
+      if (!Array.isArray(b.recipes) || !b.recipes.length || b.recipes.length > 2000) return send(res, 400, { error: '가져올 처방이 없어요.' });
+      let added = 0, updated = 0;
+      for (const r of b.recipes) {
+        const name = str(r.name, 60);
+        const items = Array.isArray(r.items) ? r.items.map((i) => ({ herb: str(i.herb, 40), dose: num(i.dose) })).filter((i) => i.herb && i.dose > 0).slice(0, 60) : [];
+        if (!name || !items.length) continue;
+        const ex = findRecipe(name);
+        if (ex) { ex.items = items; ex.updatedAt = now(); updated++; } else { db.recipes.push({ id: rid(), name, items, updatedAt: now() }); added++; }
+      }
+      save();
+      return send(res, 200, { added, updated, total: db.recipes.length });
+    }
+    const hm = p.match(/^\/api\/herb\/herbs\/([a-f0-9]+)$/);
+    if (hm && req.method === 'PATCH') {
+      if (needActor()) return;
+      const h = db.herbs.find((x) => x.id === hm[1]);
+      if (!h) return send(res, 404, { error: 'not found' });
+      const b = await readBody(req);
+      if (b.proper !== undefined) { const v = num(b.proper); if (v == null || v < 0) return send(res, 400, { error: '적정재고가 올바르지 않아요.' }); h.proper = v; }
+      if (b.delta !== undefined) { const d = num(b.delta); if (!d) return send(res, 400, { error: '수량이 올바르지 않아요.' }); herbChange(h, d, by, str(b.reason, 60) || (d > 0 ? '입고' : '사용')); }
+      else if (b.qty !== undefined) { const q = num(b.qty); if (q == null) return send(res, 400, { error: '수량이 올바르지 않아요.' }); herbChange(h, q - (h.qty || 0), by, '실사(직접 셈)'); }
+      h.updatedAt = now(); h.by = by; save();
+      return send(res, 200, h);
     }
 
     // 엑셀/구글시트로 옮길 수 있는 CSV

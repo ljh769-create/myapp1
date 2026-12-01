@@ -77,7 +77,7 @@
           <div class="me">지금 사용자: <b>${esc(me())}</b> · <a href="#" data-a="whoami">바꾸기</a></div>
         </div>
         <div class="htabs">
-          ${[['board', `진행판`], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['settings', '설정']]
+          ${[['board', `진행판`], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['herbs', '약재·처방'], ['settings', '설정']]
             .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
         </div>
         <div id="body"></div>
@@ -87,6 +87,7 @@
     if (tab === 'board') body.innerHTML = boardHTML(counts);
     if (tab === 'today') body.innerHTML = todayHTML();
     if (tab === 'stock') body.innerHTML = stockHTML();
+    if (tab === 'herbs') { body.innerHTML = herbsHTML(); bindHerbs(body); }
     if (tab === 'settings') body.innerHTML = settingsHTML();
     const s = body.querySelector('.search');
     if (s) { s.value = q; s.oninput = () => { q = s.value.trim(); const pos = s.selectionStart; render(); const n = $app.querySelector('.search'); n.focus(); n.setSelectionRange(pos, pos); }; }
@@ -133,7 +134,9 @@
   function boardHTML(counts) {
     const sent = S.orders.filter((o) => o.status === 'sent' && match(o)).sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''));
     const lw = low();
+    const hl = (S.herbs || []).filter((h) => h.use !== false && h.proper > 0 && h.qty < h.proper);
     return `
+      ${hl.length ? `<div class="warnbox" data-tab="herbs" style="cursor:pointer">🌿 <b>약재 적정재고 미달 ${hl.length}종</b> — ${hl.slice(0, 8).map((h) => esc(h.name)).join(', ')}${hl.length > 8 ? ' 외' : ''}</div>` : ''}
       ${lw.length ? `<div class="warnbox" data-tab="stock" style="cursor:pointer">⚠ <b>재고 부족 — 주문/제작 필요</b><br>${lw.map((x) => `${esc(x.name)} ${x.qty}${esc(x.unit)}${x.min ? ` (최소 ${x.min})` : ''}`).join(' · ')}</div>` : ''}
       <div class="rule"><b>규칙</b> ① 조제 전에 <b>조제 시작</b>을 눌러 내 이름을 건다 ② 처방전 없으면 조제 버튼이 안 나온다 ③ <b>조제완료</b>(보관 위치 기록)가 된 약만 발송할 수 있다</div>
       <input class="search" type="search" placeholder="환자 이름·처방·메모 검색">
@@ -243,6 +246,137 @@
       <div class="hist">${(S.stockLog || []).slice(0, 40).map((l) => `<div><time>${fmt(l.at)}</time><b>${esc(l.by)}</b> ${esc(l.name)} ${l.delta > 0 ? '+' : ''}${l.delta} → ${l.after} · ${esc(l.reason)}</div>`).join('') || '<div class="empty">기록 없음</div>'}</div>`;
   }
 
+  // ---------- 약재·처방 ----------
+  const findRecipe = (name) => { const n = (name || '').replace(/\s/g, ''); return n ? (S.recipes || []).find((r) => r.name.replace(/\s/g, '') === n) : null; };
+  const herbByName = (n) => (S.herbs || []).find((h) => h.name === n);
+  function herbDeductHTML(o) {
+    const rc = findRecipe(o.formula);
+    if (!rc) return `<div class="hint">처방 목록에 '${esc(o.formula || '-')}'가 없어 약재는 차감되지 않아요.</div>`;
+    if (!o.cheop) return '<div class="hint">첩수가 없어 약재는 차감되지 않아요. (카드 이름을 눌러 첩수 입력)</div>';
+    if (o.herbsDeducted) return '<div class="hint">이 카드는 이미 약재를 차감했어요.</div>';
+    return `<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="dh" checked style="width:auto"> 약재 자동 차감: ${esc(rc.name)} × ${o.cheop}첩</label>
+      <div class="hint" style="margin-top:-6px">${rc.items.map((i) => { const h = herbByName(i.herb); return `${esc(i.herb)} ${+(i.dose * o.cheop).toFixed(2)}${h ? esc(h.unit) : 'g <b style="color:#b3261e">(미등록)</b>'}`; }).join(' · ')}</div>`;
+  }
+  let hq = '', showRecipes = false;
+  function herbsHTML() {
+    const hs = (S.herbs || []).filter((h) => !hq || h.name.includes(hq)).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const rcs = (S.recipes || []).filter((r) => !hq || r.name.includes(hq) || r.items.some((i) => i.herb.includes(hq)));
+    const isLow = (h) => h.proper > 0 && h.qty < h.proper;
+    return `<p class="sub">차트에서 뽑은 <b>약재 재고 엑셀</b>과 <b>처방 구성 엑셀</b>을 올리면 한 번에 맞춰져요. 인수인계 때마다 다시 올려도 됩니다 (올리기 전에 바뀌는 내용을 보여줘요). 조제완료 때 <b>처방 × 첩수</b>만큼 약재가 자동으로 빠져요.</p>
+      <div class="acts" style="margin-bottom:10px">
+        <button class="ab p" data-import="herbs">📥 약재 재고 엑셀 올리기</button>
+        <button class="ab p" data-import="recipes">📥 처방 구성 엑셀 올리기</button>
+        <input type="file" id="impfile" accept=".xlsx,.csv,.txt" hidden>
+      </div>
+      <input class="search" id="hq" type="search" placeholder="약재·처방 검색" value="${esc(hq)}">
+      <h3 style="margin:12px 4px 8px">🌿 약재 ${S.herbs?.length || 0}종 ${(S.herbs || []).filter(isLow).length ? `<span class="badge r">미달 ${(S.herbs || []).filter(isLow).length}</span>` : ''}</h3>
+      <table class="tbl"><tr><th>약재</th><th>재고</th><th>적정</th><th></th></tr>
+        ${hs.map((h) => `<tr class="${isLow(h) ? 'lowrow' : ''}"><td><b>${esc(h.name)}</b>${h.use === false ? ' <small style="color:var(--mut)">(미사용)</small>' : ''}</td>
+          <td><b class="${h.qty < 0 ? 'zero' : ''}">${h.qty}</b>${esc(h.unit)}</td><td>${h.proper || '-'}</td>
+          <td><div class="acts" style="margin:0"><button class="ab" data-hin="${h.id}">입고</button><button class="ab" data-hset="${h.id}">실사</button><button class="ab" data-hmin="${h.id}">적정</button></div></td></tr>`).join('') || '<tr><td colspan="4" class="empty">아직 없어요. 엑셀을 올려 주세요.</td></tr>'}
+      </table>
+      <h3 style="margin:16px 4px 8px">📜 처방 ${S.recipes?.length || 0}개 <button class="ab" data-a="togglerc">${showRecipes || hq ? '접기' : '펼치기'}</button></h3>
+      ${showRecipes || hq ? rcs.slice(0, 300).map((r) => `<div class="hcard"><b>${esc(r.name)}</b> <span class="badge">${r.items.length}종</span>
+        <div class="meta">${r.items.map((i) => `${esc(i.herb)} ${i.dose}${herbByName(i.herb) ? '' : '<b style="color:#b3261e">?</b>'}`).join(' · ')}</div></div>`).join('') : ''}
+      <h3 style="margin:16px 4px 8px">최근 약재 변동</h3>
+      <div class="hist">${(S.herbLog || []).slice(0, 40).map((l) => `<div><time>${fmt(l.at)}</time><b>${esc(l.by)}</b> ${esc(l.name)} ${l.delta > 0 ? '+' : ''}${l.delta} → ${l.after} · ${esc(l.reason)}</div>`).join('') || '<div class="empty">기록 없음</div>'}</div>`;
+  }
+  function bindHerbs(body) {
+    const s = body.querySelector('#hq');
+    s.oninput = () => { hq = s.value.trim(); const pos = s.selectionStart; render(); const n = $app.querySelector('#hq'); n.focus(); n.setSelectionRange(pos, pos); };
+    const fi = body.querySelector('#impfile');
+    body.querySelectorAll('[data-import]').forEach((b) => (b.onclick = () => { fi.dataset.kind = b.dataset.import; fi.value = ''; fi.click(); }));
+    fi.onchange = async () => {
+      const file = fi.files[0]; if (!file) return;
+      try {
+        const rows = (await window.readSheetFile(file)).map((r) => r.map((c) => String(c ?? '').trim()));
+        fi.dataset.kind === 'herbs' ? previewHerbs(rows) : previewRecipes(rows);
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+  // 머리글 줄 찾기: 위쪽 20줄 안에서 조건에 맞는 줄
+  function findHeader(rows, test) {
+    for (let i = 0; i < Math.min(rows.length, 20); i++) if (test(rows[i].map((c) => c.replace(/\s/g, '')))) return i;
+    return -1;
+  }
+  const col = (hdr, ...res) => { for (const re of res) { const i = hdr.findIndex((h) => re.test(h)); if (i >= 0) return i; } return -1; };
+  const toNum = (v) => { const n = Number(String(v).replace(/[,\s]/g, '')); return v !== '' && Number.isFinite(n) ? n : null; };
+
+  function previewHerbs(rows) {
+    const hi = findHeader(rows, (r) => r.some((c) => /^(약재명|약재|본초명|품명)$/.test(c)));
+    if (hi < 0) return toast('머리글(약재명)을 찾지 못했어요. 첫 줄에 "약재명" 칸이 있는 엑셀인지 확인해 주세요.', true);
+    const hdr = rows[hi].map((c) => c.replace(/\s/g, ''));
+    const ci = {
+      name: col(hdr, /^약재명$/, /^약재$/, /^품명$/, /^본초명$/),
+      qty: col(hdr, /^(오늘재고|현재고|현재재고|재고량|재고수량|재고)$/),
+      proper: col(hdr, /^적정재고$/, /적정/),
+      unit: col(hdr, /^단위$/),
+      price: col(hdr, /입고평균단가/, /평균단가/, /^단가$/),
+      use: col(hdr, /^사용(여부)?$/),
+    };
+    const data = rows.slice(hi + 1).filter((r) => r[ci.name]).map((r) => ({
+      name: r[ci.name], qty: ci.qty >= 0 ? toNum(r[ci.qty]) : null, proper: ci.proper >= 0 ? toNum(r[ci.proper]) : null,
+      unit: ci.unit >= 0 ? r[ci.unit] : '', price: ci.price >= 0 ? toNum(r[ci.price]) : null,
+      use: ci.use >= 0 ? !/^(n|아니오|미사용|x)$/i.test(r[ci.use]) : undefined,
+    }));
+    if (!data.length) return toast('가져올 약재가 없어요.', true);
+    const isNew = (d) => !herbByName(d.name);
+    const changed = data.filter((d) => !isNew(d) && d.qty != null && d.qty !== herbByName(d.name).qty);
+    const found = Object.entries(ci).filter(([, v]) => v >= 0).map(([k, v]) => `${{ name: '약재명', qty: '재고', proper: '적정재고', unit: '단위', price: '단가', use: '사용' }[k]}←"${rows[hi][v]}"`).join(', ');
+    sheet(`<h3>약재 재고 가져오기 확인</h3>
+      <p class="sub">읽은 칸: ${esc(found)}${ci.qty < 0 ? '<br><b style="color:#b3261e">재고 칸을 못 찾았어요 — 목록과 적정재고만 들어갑니다.</b>' : ''}</p>
+      <p>총 <b>${data.length}</b>종 · 새 약재 <b>${data.filter(isNew).length}</b> · 재고 숫자 바뀜 <b>${changed.length}</b></p>
+      <table class="tbl"><tr><th>약재</th><th>지금</th><th>엑셀</th><th>적정</th></tr>
+        ${data.slice(0, 300).map((d) => { const h = herbByName(d.name); return `<tr class="${!h ? '' : h.qty !== d.qty && d.qty != null ? 'lowrow' : ''}"><td>${esc(d.name)}${!h ? ' <span class="badge">새로</span>' : ''}</td><td>${h ? h.qty : '-'}</td><td><b>${d.qty ?? '-'}</b> ${esc(d.unit)}</td><td>${d.proper ?? '-'}</td></tr>`; }).join('')}
+      </table>
+      <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sync" checked style="width:auto"> 현재 재고를 엑셀 숫자로 맞추기 (끄면 목록·적정재고·단가만 갱신)</label>
+      <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">가져오기</button></div>`, (el) => {
+      el.querySelector('#ok').onclick = async () => {
+        try { const r = await api('POST', '/api/herb/herbs/import', { rows: data, syncQty: el.querySelector('#sync').checked }); el.remove(); toast(`약재 ${r.added}종 추가, ${r.updated}종 갱신`); load(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
+  }
+
+  function previewRecipes(rows) {
+    const hi = findHeader(rows, (r) => r.some((c) => /^(처방명|처방)$/.test(c)));
+    if (hi < 0) return toast('머리글(처방명)을 찾지 못했어요.', true);
+    const hdr = rows[hi].map((c) => c.replace(/\s/g, ''));
+    const ci = {
+      name: col(hdr, /^처방명$/, /^처방$/),
+      herb: col(hdr, /^약재명$/, /^약재$/, /^본초명$/),
+      dose: col(hdr, /1첩/, /첩당/, /^용량/, /^중량/, /^(g|량|수량)$/),
+      comp: col(hdr, /구성/, /조성/, /^내용$/),
+    };
+    const map = new Map();
+    let cur = '';
+    for (const r of rows.slice(hi + 1)) {
+      if (r[ci.name]) cur = r[ci.name];
+      if (!cur) continue;
+      if (!map.has(cur)) map.set(cur, []);
+      if (ci.herb >= 0 && r[ci.herb] && ci.dose >= 0) {
+        const d = toNum(r[ci.dose]); if (d > 0) map.get(cur).push({ herb: r[ci.herb], dose: d });
+      } else if (ci.comp >= 0 && r[ci.comp]) {
+        // "감초 4, 당귀 8g" 같은 한 칸짜리 구성
+        for (const m of r[ci.comp].matchAll(/([가-힣A-Za-z()]+)\s*([\d.]+)\s*g?/g)) map.get(cur).push({ herb: m[1], dose: Number(m[2]) });
+      }
+    }
+    const recipes = [...map].map(([name, items]) => ({ name, items })).filter((r) => r.items.length);
+    if (!recipes.length) return toast('처방 구성을 읽지 못했어요. "처방명 / 약재명 / 1첩 용량" 칸이 있는지 확인해 주세요.', true);
+    const unknown = [...new Set(recipes.flatMap((r) => r.items.map((i) => i.herb)).filter((h) => !herbByName(h)))];
+    sheet(`<h3>처방 구성 가져오기 확인</h3>
+      <p>처방 <b>${recipes.length}</b>개 · 새 처방 <b>${recipes.filter((r) => !findRecipe(r.name)).length}</b> · 기존 처방은 구성이 엑셀 내용으로 바뀝니다.</p>
+      ${unknown.length ? `<div class="warnbox">약재 목록에 없는 이름 ${unknown.length}개: ${unknown.slice(0, 30).map(esc).join(', ')}${unknown.length > 30 ? ' …' : ''}<br>약재 엑셀을 먼저 올리거나 이름을 맞춰야 이 약재는 자동 차감돼요.</div>` : '<p>✅ 모든 약재가 약재 목록과 맞아요.</p>'}
+      ${recipes.slice(0, 15).map((r) => `<div class="hcard"><b>${esc(r.name)}</b> <span class="badge">${r.items.length}종</span><div class="meta">${r.items.map((i) => `${esc(i.herb)} ${i.dose}`).join(' · ')}</div></div>`).join('')}
+      ${recipes.length > 15 ? `<p class="hint">…외 ${recipes.length - 15}개</p>` : ''}
+      <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">가져오기</button></div>`, (el) => {
+      el.querySelector('#ok').onclick = async () => {
+        try { const r = await api('POST', '/api/herb/recipes/import', { recipes }); el.remove(); toast(`처방 ${r.added}개 추가, ${r.updated}개 갱신`); load(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
+  }
+
   // ---------- 설정 ----------
   function settingsHTML() {
     return `<div class="panel" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px">
@@ -284,11 +418,13 @@
         <label class="f"><span>환자 이름 *</span><input name="patient" required autocomplete="off" value="${esc(pre.patient || '')}"></label>${chips('patient', pre.patients)}
         <div id="dupwarn"></div>
         <label class="f"><span>처방</span><input name="formula" placeholder="예: 당귀수산" list="formulas" value="${esc(pre.formula || '')}"></label>${chips('formula', pre.formulas)}
-        <datalist id="formulas">${S.stock.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
+        <datalist id="formulas">${[...(S.recipes || []).map((r) => r.name), ...S.stock.map((s) => s.name)].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
         <div class="two">
           <label class="f"><span>이번 회차</span><input name="round" type="number" min="1" max="99" inputmode="numeric"></label>
           <label class="f"><span>총 회차</span><input name="total" type="number" min="1" max="99" inputmode="numeric" value="6"></label>
         </div>
+        <label class="f"><span>첩수 (약재 자동 차감용)</span><input name="cheop" type="number" min="1" max="200" inputmode="numeric" placeholder="예: 20"></label>
+        <div id="rcinfo" class="hint" style="margin-top:-4px"></div>
         <div class="f"><span>처방전</span>${segHTML('rx', [['0', '아직 없음'], ['1', '받았음']], pre.fromChart ? '1' : '0')}</div>
         <div class="f"><span>구분</span>${segHTML('kind', [['비급여', '비급여'], ['자보', '자보'], ['기타', '기타']], '비급여')}</div>
         <div class="f"><span>받는 방법</span>${segHTML('delivery', [['택배', '택배'], ['직수', '직수'], ['내원', '내원']], '택배')}</div>
@@ -311,6 +447,7 @@
         if (!past) return;
         if (!f.round.value && past.round && (!past.total || past.round < past.total)) f.round.value = past.round + 1;
         if (past.total) f.total.value = past.total;
+        if (!f.cheop.value && past.cheop) f.cheop.value = past.cheop;
         if (!f.formula.value && past.formula) f.formula.value = past.formula;
         const setSeg = (n, v) => el.querySelectorAll(`[data-seg="${n}"] button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
         setSeg('delivery', past.delivery); setSeg('kind', past.kind);
@@ -321,13 +458,18 @@
         g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
         if (g.dataset.cand === 'patient') { warn(); fillNext(); }
       }));
+      const rcInfo = () => {
+        const rc = findRecipe(f.formula.value);
+        el.querySelector('#rcinfo').innerHTML = f.formula.value ? (rc ? `✅ 등록된 처방: ${esc(rc.name)} (약재 ${rc.items.length}종)` : '⚠ 처방 목록에 없는 이름이에요. 약재 자동 차감이 안 됩니다.') : '';
+      };
+      f.formula.addEventListener('input', rcInfo); rcInfo();
       f.patient.addEventListener('input', warn);
       f.patient.addEventListener('change', fillNext);
       if (f.patient.value) { warn(); fillNext(); }
       f.onsubmit = async (e) => {
         e.preventDefault();
         const body = {
-          patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null,
+          patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null,
           hasRx: segVal(el, 'rx') === '1', kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), note: f.note.value,
         };
         try { await api('POST', '/api/herb/orders', body); el.remove(); toast('카드를 만들었어요'); load(); }
@@ -371,12 +513,13 @@
         ${o.status === 'compounding' && o.assignee && o.assignee !== me() ? `<div class="warnbox">${esc(o.assignee)}님이 조제중인 카드예요. 정말 완료된 걸 확인했나요?</div>` : ''}
         <label class="f"><span>보관 위치 *</span><input id="loc" value="${esc(o.location)}" placeholder="예: 냉동 A칸, 택배 선반"></label>
         <div class="seg" style="margin-bottom:6px">${['냉동', '냉장', '택배 선반', '데스크'].map((x) => `<button type="button" data-loc="${x}">${x}</button>`).join('')}</div>
-        ${o.status === 'compounding' ? useHTML('done', (x) => (x.name === '파우치' ? '' : x.name === '쌍화탕 박스' ? '' : '')) : ''}
+        ${o.status === 'compounding' ? useHTML('done', () => '') : ''}
+        ${o.status === 'compounding' ? herbDeductHTML(o) : ''}
         <label class="f"><span>메모 (선택)</span><input id="mn"></label>
         <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">완료</button></div>`, (el) => {
         el.querySelectorAll('[data-loc]').forEach((b) => (b.onclick = () => { el.querySelector('#loc').value = b.dataset.loc; }));
         el.querySelector('#ok').onclick = async () => {
-          try { await api('POST', `/api/herb/orders/${id}/move`, { ...body, location: el.querySelector('#loc').value, note: el.querySelector('#mn').value, use: readUse(el, 'done') }); el.remove(); toast('조제완료'); load(); }
+          try { await api('POST', `/api/herb/orders/${id}/move`, { ...body, location: el.querySelector('#loc').value, note: el.querySelector('#mn').value, use: readUse(el, 'done'), deductHerbs: el.querySelector('#dh') ? el.querySelector('#dh').checked : false }); el.remove(); toast('조제완료'); load(); }
           catch (e) { toast(e.message, true); if (e.status === 409) { el.remove(); load(); } }
         };
       });
@@ -427,6 +570,7 @@
           <label class="f"><span>회차</span><input name="round" type="number" value="${o.round ?? ''}"></label>
           <label class="f"><span>총 회차</span><input name="total" type="number" value="${o.total ?? ''}"></label>
         </div>
+        <label class="f"><span>첩수</span><input name="cheop" type="number" value="${o.cheop ?? ''}"></label>
         <div class="f"><span>구분</span>${segHTML('kind', [['비급여', '비급여'], ['자보', '자보'], ['기타', '기타']], o.kind)}</div>
         <div class="f"><span>받는 방법</span>${segHTML('delivery', [['택배', '택배'], ['직수', '직수'], ['내원', '내원']], o.delivery)}</div>
         <label class="f"><span>보관 위치</span><input name="location" value="${esc(o.location)}"></label>
@@ -442,7 +586,7 @@
         e.preventDefault();
         try {
           await api('PATCH', `/api/herb/orders/${id}`, {
-            version: o.version, patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null,
+            version: o.version, patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null,
             kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), location: f.location.value, note: f.note.value,
           });
           el.remove(); toast('저장했어요'); load();
@@ -458,13 +602,23 @@
 
   // ---------- 이벤트 ----------
   document.addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin]');
+    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-hin],[data-hset],[data-hmin]');
     if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) { tab = t.dataset.tab; render(); return; }
     if (t.dataset.me) { localStorage.setItem(LS.me, t.dataset.me); render(); openPending(); return; }
     if (t.dataset.move) return move(t.dataset.move, t.dataset.to);
     if (t.dataset.open) return openDetail(t.dataset.open);
+    const hid = t.dataset.hin || t.dataset.hset || t.dataset.hmin;
+    if (hid) {
+      const h = S.herbs.find((x) => x.id === hid);
+      let body;
+      if (t.dataset.hin) { const v = prompt(`${h.name} 입고량 (${h.unit})`); if (!v) return; body = { delta: Number(v), reason: '입고' }; }
+      else if (t.dataset.hset) { const v = prompt(`${h.name} 직접 잰 재고 (${h.unit})`, h.qty); if (v === null || v === '') return; body = { qty: Number(v) }; }
+      else { const v = prompt(`${h.name} 적정재고 (${h.unit})`, h.proper || ''); if (v === null) return; body = { proper: Number(v) || 0 }; }
+      try { await api('PATCH', `/api/herb/herbs/${h.id}`, body); load(); } catch (err) { toast(err.message, true); }
+      return;
+    }
     const sid = t.dataset.stock || t.dataset.stockset || t.dataset.stockin || t.dataset.stockmin;
     if (sid) {
       const s = S.stock.find((x) => x.id === sid);
@@ -479,6 +633,7 @@
     switch (t.dataset.a) {
       case 'whoami': localStorage.removeItem(LS.me); render(); break;
       case 'new': openNew(); break;
+      case 'togglerc': showRecipes = !showRecipes; render(); break;
       case 'togglesent': showSent = !showSent; render(); break;
       case 'copy':
         try { await navigator.clipboard.writeText(summaryText()); toast('복사했어요. 단톡방에 붙여넣으세요'); }

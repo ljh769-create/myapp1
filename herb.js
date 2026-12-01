@@ -576,6 +576,22 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
       return r === 'ok' ? send(res, 200, { ok: true }) : send(res, 502, { error: '보내지 못했어요. 알림을 다시 켜 주세요.' });
     }
 
+    // 약재 재고 표 스크린샷 읽기 (여러 장이면 화면에서 한 장씩 보냄)
+    if (req.method === 'POST' && p === '/api/herb/scan-herbs') {
+      if (needActor()) return;
+      if (limited(ip, 'herbscanherbs', 80, 3600 * 1000)) return send(res, 429, { error: '사진 읽기가 너무 많아요. 잠시 후 다시 해주세요.' });
+      const b = await readBody(req, 8_000_000);
+      const img = typeof b.image === 'string' ? b.image.replace(/^data:image\/\w+;base64,/, '') : '';
+      if (!img) return send(res, 400, { error: '사진이 없어요.' });
+      const r = await photoRead.readHerbs(img);
+      if (!r.ok) return send(res, 422, { error: r.error });
+      const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+      const rows = (Array.isArray(r.data.rows) ? r.data.rows : []).map((x) => ({
+        name: str(x.name, 40).replace(/\s/g, ''), unit: str(x.unit, 10), qty: n(x.qty), proper: n(x.proper), price: n(x.price),
+      })).filter((x) => /^[가-힣A-Za-z()0-9]{1,20}$/.test(x.name)).slice(0, 400);
+      return send(res, 200, { rows });
+    }
+
     // 사진에서 카드 정보 읽기 (사진은 저장하지 않음)
     if (req.method === 'POST' && p === '/api/herb/scan') {
       if (needActor()) return;
@@ -595,6 +611,9 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
         formula: str(d.formula, 60), round: int(d.round, 1, 99), total: int(d.total, 1, 99),
         phone: /^01\d{8,9}$/.test(ph) ? ph : '', chartNo: str(d.chartNo, 12).replace(/[^0-9]/g, ''),
         delivery: ['택배', '직수', '내원'].includes(d.delivery) ? d.delivery : '', memo: str(d.memo, 200),
+        items: cleanItems((Array.isArray(d.items) ? d.items : []).map((i) => ({ herb: String((i && i.herb) || '').replace(/\(.*?\)/g, '').trim(), dose: i && i.dose }))) || [],
+        cheop: int(d.cheop, 1, 200), packsPerDay: int(d.packsPerDay, 1, 20), days: int(d.days, 1, 365), packs: int(d.packs, 1, 2000), cc: int(d.cc, 1, 1000),
+        dosage: str(d.dosage, 200),
       });
     }
 

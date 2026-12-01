@@ -1,5 +1,5 @@
 // 앱 화면은 오프라인에서도 열리도록 캐시, API 요청은 항상 네트워크 사용
-const CACHE = 'review-v2';
+const CACHE = 'review-v3';
 const ASSETS = ['/', '/style.css', '/app.js', '/config.js', '/manifest.webmanifest', '/icons/icon.svg'];
 
 self.addEventListener('install', (e) => {

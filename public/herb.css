@@ -67,3 +67,7 @@ pre.sum{white-space:pre-wrap;background:#fff;border:1px solid var(--line);border
 .use small{color:var(--mut);font-size:12px}
 .lowrow td{background:#fff4f2}
 .cand{margin-top:6px}.cand button{font-size:14px;padding:6px 10px}
+.rxbox{background:#f6f7f4;border-radius:12px;padding:8px 12px;margin:10px 0}
+.rxbox summary{cursor:pointer;font-weight:700;padding:4px 0}
+.rxbox summary small{font-weight:400;color:var(--mut)}
+.rxgrid .tbl td,.rxgrid .tbl th{padding:5px 8px;font-size:14px}

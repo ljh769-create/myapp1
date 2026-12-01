@@ -68,9 +68,19 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
     const n = (name || '').replace(/\s/g, '');
     return n ? db.recipes.find((r) => r.name.replace(/\s/g, '') === n) : null;
   };
+  // 카드별 처방 상세 (차트 처방 화면과 같은 항목)
+  const cleanItems = (v) => (Array.isArray(v) ? v.map((i) => ({ herb: str(i && i.herb, 40), dose: num(i && i.dose) })).filter((i) => i.herb && i.dose > 0).slice(0, 60) : null);
+  function applyRx(o, b) {
+    const it = cleanItems(b.items); if (it) o.items = it;
+    const i = (k, max) => { if (b[k] !== undefined) o[k] = int(b[k], 1, max); };
+    i('packsPerDay', 20); i('days', 365); i('packs', 2000); i('cc', 1000);
+    if (typeof b.dosage === 'string') o.dosage = str(b.dosage, 200);
+    if (typeof b.diag === 'string') o.diag = str(b.diag, 40);
+  }
   // 조제완료 때 처방 구성 × 첩수 만큼 약재 차감
   function deductHerbs(o, by) {
-    const rc = findRecipe(o.formula);
+    // 카드에 입력된 실제 구성(가미 포함)을 우선, 없으면 처방 목록의 기본 구성
+    const rc = o.items && o.items.length ? { name: o.formula || '개별처방', items: o.items } : findRecipe(o.formula);
     if (!rc || !o.cheop) return '';
     const miss = [];
     for (const it of rc.items) {
@@ -190,6 +200,7 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
         status, createdAt: now(), createdBy: by, updatedAt: now(), version: 1,
         history: [{ at: now(), by, from: null, to: status, note: '카드 생성' }],
       };
+      applyRx(o, b);
       db.orders.push(o); save();
       return send(res, 201, o);
     }
@@ -237,6 +248,7 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
         if (to === 'sent' && o.round && o.total && o.round < o.total && !dupOf(o.patient, o.round + 1)) {
           nextCard = {
             id: rid(), patient: o.patient, formula: o.formula, round: o.round + 1, total: o.total, cheop: o.cheop,
+            items: o.items, packsPerDay: o.packsPerDay, days: o.days, packs: o.packs, cc: o.cc, dosage: o.dosage, diag: o.diag,
             delivery: o.delivery, kind: o.kind, note: '', assignee: '', location: '', sentAt: null,
             status: 'need_rx', createdAt: now(), createdBy: by, updatedAt: now(), version: 1,
             history: [{ at: now(), by, from: null, to: 'need_rx', note: `${o.round}회차 발송 후 자동 생성` }],
@@ -259,6 +271,9 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
         }
         if (b.total !== undefined && int(b.total, 1, 99) !== o.total) { o.total = int(b.total, 1, 99); changes.push('총회차'); }
         if (b.cheop !== undefined && int(b.cheop, 1, 200) !== o.cheop) { o.cheop = int(b.cheop, 1, 200); changes.push('첩수'); }
+        const before = JSON.stringify([o.items, o.packsPerDay, o.days, o.packs, o.cc, o.dosage, o.diag]);
+        applyRx(o, b);
+        if (JSON.stringify([o.items, o.packsPerDay, o.days, o.packs, o.cc, o.dosage, o.diag]) !== before) changes.push('처방 상세');
         if (['택배', '직수', '내원'].includes(b.delivery) && b.delivery !== o.delivery) { o.delivery = b.delivery; changes.push('수령방법'); }
         if (['자보', '비급여', '기타'].includes(b.kind) && b.kind !== o.kind) { o.kind = b.kind; changes.push('구분'); }
         if (typeof b.note === 'string' && str(b.note, 300) !== o.note) { o.note = str(b.note, 300); changes.push('메모'); }
@@ -352,10 +367,11 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
       let added = 0, updated = 0;
       for (const r of b.recipes) {
         const name = str(r.name, 60);
-        const items = Array.isArray(r.items) ? r.items.map((i) => ({ herb: str(i.herb, 40), dose: num(i.dose) })).filter((i) => i.herb && i.dose > 0).slice(0, 60) : [];
+        const items = cleanItems(r.items) || [];
+        const cat = str(r.cat, 20), memo = str(r.memo, 200);
         if (!name || !items.length) continue;
         const ex = findRecipe(name);
-        if (ex) { ex.items = items; ex.updatedAt = now(); updated++; } else { db.recipes.push({ id: rid(), name, items, updatedAt: now() }); added++; }
+        if (ex) { ex.items = items; if (cat) ex.cat = cat; if (memo) ex.memo = memo; ex.updatedAt = now(); updated++; } else { db.recipes.push({ id: rid(), name, items, cat, memo, updatedAt: now() }); added++; }
       }
       save();
       return send(res, 200, { added, updated, total: db.recipes.length });

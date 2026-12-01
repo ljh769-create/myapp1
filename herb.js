@@ -406,9 +406,67 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (ready.length) save();
   }
 
+  // ---- 하루 업무 보고 (텔레그램) ----
+  // 텔레그램은 외부 서비스라 환자 이름은 가려서(김○수) 보냄. REPORT_HOUR(기본 19시, 한국시간)에 하루 한 번.
+  const REPORT_HOUR = Number(process.env.REPORT_HOUR || 19);
+  function dayReport(day = kstDate()) {
+    const ev = [];
+    for (const o of db.orders) for (const h of o.history || []) if (kstDate(h.at) === day) ev.push({ o, h });
+    const to = (st, from) => ev.filter((e) => e.h.to === st && e.h.from !== e.h.to && (!from || e.h.from === from));
+    const nm = (o) => `${maskName(o.patient)} ${o.round ? o.round + (o.total ? '/' + o.total : '회차') : ''}`.trim();
+    const made = to('done', 'compounding'), sent = to('sent'), born = ev.filter((e) => e.h.from === null);
+    const autoNext = born.filter((e) => /자동 생성/.test(e.h.note || '')), news = born.filter((e) => !/자동 생성/.test(e.h.note || ''));
+    const rx = to('rx_ready', 'need_rx'), recall = to('recall'), hold = to('hold');
+    const byStaff = {};
+    for (const e of ev) if (e.h.by && e.h.by !== '자동') byStaff[e.h.by] = (byStaff[e.h.by] || 0) + 1;
+    const madeBy = {};
+    for (const e of made) { const k = e.o.assignee || e.h.by; madeBy[k] = (madeBy[k] || 0) + 1; }
+    const list = (arr, f) => arr.slice(0, 15).map((e) => '  · ' + f(e)).join('\n') + (arr.length > 15 ? `\n  외 ${arr.length - 15}건` : '');
+    const herbUse = {};
+    for (const l of db.herbLog || []) if (kstDate(l.at) === day && l.delta < 0 && /회차/.test(l.reason)) herbUse[l.name] = (herbUse[l.name] || 0) + -l.delta;
+    const topUse = Object.entries(herbUse).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const lowHerbs = (db.herbs || []).filter((h) => h.use !== false && h.proper > 0 && h.qty < h.proper);
+    const lowStock = db.stock.filter((x) => (x.min > 0 ? x.qty <= x.min : x.qty <= 0));
+    const cnt = (st) => db.orders.filter((o) => o.status === st).length;
+    const noTrack = db.orders.filter((o) => o.delivery === '택배' && !o.tracking && ['compounding', 'done'].includes(o.status)).length;
+    const due = followups(day).filter((x) => x.due).length;
+    const [y, m, d] = day.split('-');
+    const L = [
+      `📋 한약 업무 보고 ${Number(m)}/${Number(d)} (${'일월화수목금토'[new Date(day + 'T00:00:00+09:00').getDay()]})`,
+      '',
+      `🧪 조제완료 ${made.length}건${Object.keys(madeBy).length ? ' (' + Object.entries(madeBy).map(([k, v]) => `${k} ${v}`).join(', ') + ')' : ''}`,
+      made.length ? list(made, (e) => `${nm(e.o)} ${e.o.formula || ''}${e.o.cheop ? ' ' + e.o.cheop + '첩' : ''}`) : '',
+      `📦 발송·수령 ${sent.length}건`,
+      sent.length ? list(sent, (e) => `${nm(e.o)} ${e.o.delivery}${e.o.tracking ? ' 송장 …' + e.o.tracking.slice(-4) : ''} (${e.h.by})`) : '',
+      `🆕 새 카드 ${news.length}건${autoNext.length ? ` (+ 다음 회차 자동 ${autoNext.length}건)` : ''} · 처방전 받음 ${rx.length}건`,
+      recall.length || hold.length ? `⚠ 회수 ${recall.length}건 · 보류 ${hold.length}건${recall.length ? '\n' + list(recall, (e) => `${nm(e.o)} ${e.h.note || ''}`) : ''}` : '',
+      '',
+      `👥 직원별 처리 건수: ${Object.entries(byStaff).map(([k, v]) => `${k} ${v}`).join(', ') || '없음'}`,
+      topUse.length ? `🌿 오늘 많이 쓴 약재: ${topUse.map(([k, v]) => `${k} ${Math.round(v)}g`).join(', ')}` : '',
+      lowHerbs.length ? `🌿 적정재고 미달 ${lowHerbs.length}종: ${lowHerbs.slice(0, 8).map((h) => h.name).join(', ')}${lowHerbs.length > 8 ? ' 외' : ''}` : '',
+      lowStock.length ? `📦 부족(주문·제작): ${lowStock.map((x) => `${x.name} ${x.qty}${x.unit}`).join(', ')}` : '',
+      '',
+      '➡ 내일 할 일',
+      `  처방전 필요 ${cnt('need_rx')} · 조제 대기 ${cnt('rx_ready')} · 조제중 ${cnt('compounding')} · 보관(발송 대기) ${cnt('done')}`,
+      noTrack ? `  로젠 접수 대기 ${noTrack}건` : '',
+      due ? `  15일 안부 확인 ${due}명` : '',
+      publicUrl ? `\n${publicUrl}/herb` : '',
+    ];
+    return L.filter((x, i) => x !== '' || (L[i - 1] !== '' && i > 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  async function sendDayReport(force = false) {
+    const today = kstDate();
+    if (!notify) return { ok: false, error: '텔레그램 미설정 (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)' };
+    if (!force && db.lastDayReport === today) return { ok: true, skipped: true };
+    const ok = await notify(dayReport(today));
+    if (ok && !force) { db.lastDayReport = today; save(); }
+    return ok ? { ok: true } : { ok: false, error: '텔레그램 전송 실패' };
+  }
+
   async function digest() {
     if (sending) return;
     const today = kstDate(), hour = kstHour();
+    if (hour >= REPORT_HOUR && hour < 23 && db.lastDayReport !== today) await sendDayReport().catch((e) => console.error('업무 보고 오류:', e.message));
     if (hour < 9 || hour >= 20) return;
     roundReminders(today);
     cleanupPhotos();
@@ -574,6 +632,14 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
       if (!sub) return send(res, 404, { error: '이 폰은 알림이 등록되어 있지 않아요.' });
       const r = await push.sendOne(sub, { title: '🔔 알림 테스트', body: '이 폰으로 한약 진행 알림이 옵니다.', tag: 'test', url: '/herb' });
       return r === 'ok' ? send(res, 200, { ok: true }) : send(res, 502, { error: '보내지 못했어요. 알림을 다시 켜 주세요.' });
+    }
+
+    // 하루 업무 보고: 미리보기 / 지금 보내기
+    if (p === '/api/herb/report' && req.method === 'GET') return send(res, 200, { text: dayReport(), telegram: !!notify, hour: REPORT_HOUR });
+    if (p === '/api/herb/report' && req.method === 'POST') {
+      if (needActor()) return;
+      const r = await sendDayReport(true);
+      return r.ok ? send(res, 200, { ok: true }) : send(res, 400, { error: r.error });
     }
 
     // 약재 재고 표 스크린샷 읽기 (여러 장이면 화면에서 한 장씩 보냄)

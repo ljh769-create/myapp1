@@ -635,6 +635,12 @@
           : installEvt ? '<button class="ab p" data-a="install">홈 화면에 앱 설치</button>'
           : /iPhone|iPad/.test(navigator.userAgent) ? '사파리 아래 <b>공유(□↑)</b> → <b>홈 화면에 추가</b>'
           : '크롬 오른쪽 위 <b>⋮</b> → <b>앱 설치</b> 또는 <b>홈 화면에 추가</b>'}</div>
+      <div class="panel" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0">
+        <h3>📋 하루 업무 보고 (텔레그램)</h3>
+        <p class="sub">매일 저녁 자동으로 텔레그램에 보내요. 환자 이름은 가려서(김○수) 나가요.</p>
+        <button class="ab" data-a="reportview">미리보기</button> <button class="ab p" data-a="reportsend">지금 보내기</button>
+        <pre class="sum" id="reportbox" style="display:none"></pre>
+      </div>
       <p><button class="ab" data-a="csv">⬇ 전체 목록 엑셀(CSV) 받기</button></p>
       <p><button class="ab w" data-a="logout">로그아웃</button></p>`;
   }
@@ -1246,6 +1252,15 @@
     switch (t.dataset.a) {
       case 'whoami': localStorage.removeItem(LS.me); render(); break;
       case 'new': openNew(); break;
+      case 'reportview': {
+        try { const r = await api('GET', '/api/herb/report'); const bx = $app.querySelector('#reportbox'); bx.style.display = 'block'; bx.textContent = r.text + (r.telegram ? `\n\n(매일 ${r.hour}시 자동 전송)` : '\n\n⚠ 텔레그램이 설정되지 않아 자동 전송이 꺼져 있어요.'); }
+        catch (err) { toast(err.message, true); }
+        break;
+      }
+      case 'reportsend': {
+        try { await api('POST', '/api/herb/report'); toast('텔레그램으로 보냈어요'); } catch (err) { toast(err.message, true); }
+        break;
+      }
       case 'togglerc': showRecipes = !showRecipes; render(); break;
       case 'pushon': pushOn(); break;
       case 'pushoff': { const sub = await mySub(); if (sub) { await api('POST', '/api/herb/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); } toast('알림을 껐어요'); await load(); pushStatus(); break; }

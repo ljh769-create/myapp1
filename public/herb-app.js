@@ -2,8 +2,8 @@
 (() => {
   const $app = document.getElementById('app');
   const LS = { token: 'herbToken', me: 'herbMe' };
-  let S = { orders: [], stock: [], staff: [], statuses: {}, next: {} };
-  let tab = 'board';
+  let S = { orders: [], stock: [], staff: [], statuses: {}, next: {}, followups: [] };
+  let tab = 'alarm';
   let q = '';
   let showSent = false;
 
@@ -34,6 +34,94 @@
     localStorage.setItem(USE_KEY(kind), JSON.stringify(keep));
     return use;
   }
+  const contact = (n) => (S.contacts && S.contacts[n]) || { phone: '', consent: false };
+  const needTrack = (o) => o.delivery === '택배' && !o.tracking && ['compounding', 'done'].includes(o.status);
+  const maskPhone = (p) => (p ? p.replace(/^(\d{3})\d+(\d{4})$/, '$1-****-$2') : '');
+  const msgWhy = (n) => { const c = contact(n); return !S.alimtalk ? '알림톡 미설정' : !c.phone ? '연락처 없음' : !c.consent ? '수신동의 없음' : ''; };
+  // 송장번호 입력 (휴대폰 크롬은 카메라로 바코드 스캔 가능)
+  function openTrack(id, after) {
+    const o = S.orders.find((x) => x.id === id);
+    if (!o) return;
+    sheet(`<h3>${esc(o.patient)} ${esc(roundTxt(o))} 로젠 송장번호</h3>
+      <p class="sub">로젠 앱에서 접수한 뒤 송장번호를 넣어 주세요. 송장이 있어야 발송할 수 있어요.</p>
+      <label class="f"><span>송장번호</span><input id="trk" inputmode="numeric" autocomplete="off" value="${esc(o.tracking || '')}" placeholder="숫자만"></label>
+      ${'BarcodeDetector' in window ? '<p><button type="button" class="ab" id="scan">📷 바코드 스캔</button></p><video id="cam" playsinline style="display:none;width:100%;border-radius:12px"></video>' : ''}
+      <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">저장</button></div>`, (el) => {
+      let stream;
+      const stop = () => stream && stream.getTracks().forEach((t) => t.stop());
+      el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('[data-close]')) stop(); });
+      const scan = el.querySelector('#scan');
+      if (scan) scan.onclick = async () => {
+        try {
+          const det = new BarcodeDetector({ formats: ['code_128', 'code_39', 'itf', 'ean_13', 'qr_code'] });
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+          const v = el.querySelector('#cam'); v.srcObject = stream; v.style.display = 'block'; await v.play();
+          const tick = async () => {
+            if (!el.isConnected || !stream.active) return;
+            const r = await det.detect(v).catch(() => []);
+            const hit = r.map((x) => x.rawValue.replace(/[^0-9]/g, '')).find((x) => x.length >= 8);
+            if (hit) { el.querySelector('#trk').value = hit; stop(); v.style.display = 'none'; toast('스캔했어요: ' + hit); } else requestAnimationFrame(tick);
+          };
+          tick();
+        } catch { toast('카메라를 쓸 수 없어요. 직접 입력해 주세요.', true); }
+      };
+      el.querySelector('#ok').onclick = async () => {
+        try { await api('PATCH', `/api/herb/orders/${id}`, { version: o.version, tracking: el.querySelector('#trk').value }); stop(); el.remove(); toast('송장번호 저장'); await load(); after && after(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
+  }
+  // 사진을 긴 변 1600px JPEG로 줄여 base64로
+  function shrink(file, max = 1600) {
+    return new Promise((ok, no) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+        ok(c.toDataURL('image/jpeg', 0.85).split(',')[1]);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); no(new Error('사진을 열 수 없어요.')); };
+      img.src = url;
+    });
+  }
+  const photoInput = (id) => `<label class="ab" style="display:block;text-align:center;min-height:48px;line-height:30px;cursor:pointer">📷 한약 사진 찍기<input type="file" accept="image/*" capture="environment" multiple id="${id}" hidden></label><div class="thumbs" id="${id}-prev"></div>`;
+  function bindPhotoInput(el, id) {
+    const inp = el.querySelector('#' + id), prev = el.querySelector('#' + id + '-prev'), files = [];
+    if (!inp) return () => [];
+    inp.onchange = () => {
+      for (const f of inp.files) if (files.length < 4) files.push(f);
+      prev.innerHTML = files.map((f) => `<img src="${URL.createObjectURL(f)}">`).join('') + (files.length ? `<small>${files.length}장 · 더 찍으려면 다시 누르세요</small>` : '');
+      inp.value = '';
+    };
+    return () => files;
+  }
+  async function uploadPhotos(id, files, notify = true, scaleFiles = [], weight = null) {
+    const enc = async (arr) => { const out = []; for (const f of arr) out.push(typeof f === 'string' ? f : await shrink(f, 1280)); return out; };
+    return api('POST', `/api/herb/orders/${id}`, { photos: await enc(files), scalePhotos: await enc(scaleFiles), weight, notify });
+  }
+  const msgToast = (m, okText) => (m ? (m.ok ? okText : m.error === '알림톡 미설정' ? '' : ` · 카톡 안 보냄(${m.error})`) : '');
+  const md2 = (d) => (d ? `${Number(d.slice(5, 7))}.${Number(d.slice(8, 10))}` : '');
+  // 복용법: 하루 몇 번 + 언제(식전/식후/식간/자기 전) + 1회량 + 보관 → 문장 자동 작성
+  const DOSE = {
+    times: [['1', '하루 1번'], ['2', '하루 2번'], ['3', '하루 3번']],
+    when: [['식전 30분', '식전 30분'], ['식후 30분', '식후 30분'], ['식간(식후 2시간)', '식간'], ['자기 전', '자기 전'], ['공복', '공복']],
+    amount: [['1팩', '1팩'], ['반 팩', '반 팩'], ['1환', '1환']],
+  };
+  const doseHTML = (val) => `<div class="f"><span>💊 복용법 (환자 카톡·사진 페이지에 나가요)</span>
+      ${segHTML('dtimes', DOSE.times, '')}<div style="height:6px"></div>${segHTML('dwhen', DOSE.when, '')}<div style="height:6px"></div>${segHTML('damt', DOSE.amount, '')}
+      <label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" data-dcold checked style="width:auto"> 냉장 보관, 따뜻하게 데워서</label>
+      <textarea name="dosage" rows="2" maxlength="300" placeholder="위에서 고르면 자동으로 써져요 (직접 고쳐도 돼요)">${esc(val || '')}</textarea></div>`;
+  function bindDose(el, f) {
+    const make = () => {
+      const t = segVal(el, 'dtimes'), w = segVal(el, 'dwhen'), a = segVal(el, 'damt');
+      if (!t && !w && !a) return;
+      const parts = [t ? `하루 ${t}번` : '', w || '', a ? `${a}씩` : ''].filter(Boolean).join(', ');
+      f.dosage.value = `${parts} 드세요.${el.querySelector('[data-dcold]').checked ? ' 냉장 보관하고 따뜻하게 데워 드세요.' : ''}`;
+    };
+    ['dtimes', 'dwhen', 'damt'].forEach((k) => el.querySelector(`[data-seg="${k}"]`).addEventListener('change', make));
+    el.querySelector('[data-dcold]').addEventListener('change', make);
+  }
   const roundTxt = (o) => (o.round ? `${o.round}${o.total ? '/' + o.total : '회차'}` : '');
 
   function toast(msg, err) {
@@ -61,7 +149,9 @@
     return data;
   }
 
+  window.HerbNaver && window.HerbNaver.init({ api: (m, u, b) => api(m, u, b), toast: (m, e) => toast(m, e), me });
   async function load() {
+    window.HerbNaver && window.HerbNaver.refresh();
     try { S = await api('GET', '/api/herb/state'); if (!document.querySelector('.sheet')) render(); openPending(); } catch (e) { if (localStorage.getItem(LS.token)) toast(e.message, true); }
   }
 
@@ -77,18 +167,23 @@
           <div class="me">지금 사용자: <b>${esc(me())}</b> · <a href="#" data-a="whoami">바꾸기</a></div>
         </div>
         <div class="htabs">
-          ${[['board', `진행판`], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['herbs', '약재·처방'], ['settings', '설정']]
+          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['herbs', '약재·처방'], ['settings', '설정']]
             .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
         </div>
         <div id="body"></div>
       </div>
-      ${tab === 'board' ? '<button class="fab" data-a="new">＋ 새 한약</button>' : ''}`;
+      ${tab === 'board' ? '<button class="fab" data-a="new">＋ 새 한약</button>' : ''}
+      ${tab === 'alarm' ? '<button class="fab" data-a="depart">＋ 출발 등록</button>' : ''}`;
     const body = $app.querySelector('#body');
+    if (tab === 'alarm') body.innerHTML = alarmHTML();
     if (tab === 'board') body.innerHTML = boardHTML(counts);
     if (tab === 'today') body.innerHTML = todayHTML();
     if (tab === 'stock') body.innerHTML = stockHTML();
     if (tab === 'herbs') { body.innerHTML = herbsHTML(); bindHerbs(body); }
+    if (tab === 'patients') body.innerHTML = patientsHTML();
+    if (tab === 'naver') body.replaceChildren(window.HerbNaver.el());
     if (tab === 'settings') body.innerHTML = settingsHTML();
+    if (tab === 'settings') pushStatus();
     const s = body.querySelector('.search');
     if (s) { s.value = q; s.oninput = () => { q = s.value.trim(); const pos = s.selectionStart; render(); const n = $app.querySelector('.search'); n.focus(); n.setSelectionRange(pos, pos); }; }
   }
@@ -127,6 +222,77 @@
       </div>`;
   }
 
+  // ---------- 15일 알람 ----------
+  const dueCount = () => (S.followups || []).filter((x) => x.due).length;
+  const md = (d) => `${Number(d.slice(5, 7))}.${Number(d.slice(8, 10))}`;
+  const smsText = (x) => `[${S.clinicName || '한의원'}] ${x.patient}님, 한약 보내드린 지 ${x.days}일 되었어요. 드시면서 불편한 점은 없으신가요? 편하게 연락 주세요.`;
+  function followCard(x) {
+    const k = esc(x.patient);
+    return `<div class="hcard ${x.due ? 'recall' : 'done'}">
+      <div><span class="nm">${k}</span>${x.round ? `<span class="rd">${x.round}${x.total ? '/' + x.total : ''}회차</span>` : ''}
+        <span class="badge ${x.due ? 'r' : ''}">${x.due ? (x.late ? `${x.late}일 지남` : '오늘 확인') : `${x.left}일 남음`}</span></div>
+      <div class="meta">출발 ${md(x.base)} · 오늘 ${x.days}일째 · 알람일 ${md(x.dueDate)}${x.ackBy ? ' · 지난 확인 ' + esc(x.ackBy) : ''}</div>
+      ${x.kakaoAt ? `<div class="who">💬 안부·설문 카톡 ${fmt(x.kakaoAt)}</div>` : ''}
+      ${x.survey ? (x.survey.answer
+        ? `<div class="note" style="${x.survey.alert ? 'background:#fde5e2' : ''}">${x.survey.alert ? '⚠ <b>연락 필요</b> · ' : '📝 '}설문 ${fmt(x.survey.answeredAt)}<br>복용: ${esc(x.survey.answer.taking)} · 상태: ${esc(x.survey.answer.feel)} · 불편: ${esc(x.survey.answer.side)}${x.survey.answer.call === 'yes' ? ' · <b>전화 원함</b>' : ''}${x.survey.answer.memo ? '<br>' + esc(x.survey.answer.memo) : ''}</div>`
+        : '<div class="who">📝 설문 아직 답 없음</div>') : ''}
+      <div class="acts">
+        ${x.due ? `<button class="ab p" data-follow="ack" data-p="${k}">확인 완료</button>` : ''}
+        ${!x.phone ? `<button class="ab" data-follow="phone" data-p="${k}">연락처 넣기</button>`
+          : S.kakaoFollow ? (contact(x.patient).consent ? `<button class="ab" data-follow="kakao" data-p="${k}">💬 카톡 보내기</button>` : `<button class="ab" data-pcontact="${k}">수신동의 넣기</button>`)
+          : `<a class="ab" href="sms:${esc(x.phone)}?&body=${encodeURIComponent(smsText(x))}">📱 문자 보내기</a>`}
+        <button class="ab" data-follow="copy" data-p="${k}">문구 복사</button>
+        <button class="ab" data-follow="again" data-p="${k}">새로 출발</button>
+        <button class="ab w" data-follow="stop" data-p="${k}">알람 끝내기</button>
+        ${x.phone ? `<button class="ab" data-follow="phone" data-p="${k}">번호 수정</button>` : ''}
+      </div></div>`;
+  }
+  function alarmHTML() {
+    const list = S.followups || [], due = list.filter((x) => x.due), later = list.filter((x) => !x.due);
+    return `<div class="rule">한약이 <b>출발한 날</b>부터 <b>${S.cycle || 15}일마다</b> 알람이 떠요. 환자에게 연락한 뒤 <b>확인 완료</b>를 누르면 다음 ${S.cycle || 15}일 뒤에 다시 알려드려요. 진행판에서 발송한 약은 자동으로 들어와요.</div>
+      <div class="cols">
+        <div class="col need_rx"><h2>지금 확인할 환자 <span>${due.length}</span></h2>${due.map(followCard).join('') || '<div class="empty">없음</div>'}</div>
+        <div class="col"><h2>다음 알람 대기 <span>${later.length}</span></h2>${later.map(followCard).join('') || '<div class="empty">없음</div>'}</div>
+      </div>`;
+  }
+  function openDepart(name = '') {
+    sheet(`<h3>한약 출발 등록</h3>
+      <form id="df">
+        <label class="f"><span>환자 이름 *</span><input name="patient" required maxlength="30" autocomplete="off" value="${esc(name)}"></label>
+        <label class="f"><span>한약 출발일 (이름 넣는 날이 아니라 약이 나간 날)</span><input name="date" type="date" required max="${S.today}" value="${S.today}"></label>
+        <label class="f"><span>휴대폰 번호 (선택 · 문자 보낼 때만)</span><input name="phone" type="tel" maxlength="20"></label>
+        <div class="err" id="de"></div>
+        <div class="okrow"><button type="button" class="ab" data-close>취소</button><button class="ab p">등록</button></div>
+      </form>`, (el) => {
+      const f = el.querySelector('#df');
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        try { await api('POST', '/api/herb/follow', { patient: f.patient.value, date: f.date.value, phone: f.phone.value }); el.remove(); toast('등록했어요'); load(); }
+        catch (err) { el.querySelector('#de').textContent = err.message; }
+      };
+    });
+  }
+  async function follow(act, name) {
+    const x = (S.followups || []).find((y) => y.patient === name);
+    if (!x) return load();
+    if (act === 'again') return openDepart(name);
+    if (act === 'copy') {
+      try { await navigator.clipboard.writeText(smsText(x)); toast('문구를 복사했어요'); } catch { prompt('아래 문구를 복사하세요', smsText(x)); }
+      return;
+    }
+    const body = { patient: name, base: x.base, dueDate: x.dueDate };
+    if (act === 'kakao') {
+      try { await api('POST', '/api/herb/follow/kakao', { patient: name }); toast(`${name}님께 카톡을 보냈어요. 답이 오면 확인 완료를 눌러 주세요.`); }
+      catch (e) { toast(e.message, true); }
+      return;
+    }
+    if (act === 'phone') { const v = prompt(`${name}님 휴대폰 번호 (비우면 삭제)`, x.phone); if (v === null) return; body.phone = v; }
+    if (act === 'stop' && !confirm(`${name}님 알람을 끝낼까요? (다시 출발 등록하면 새로 시작돼요)`)) return;
+    try { await api('POST', `/api/herb/follow/${act}`, body); toast(act === 'ack' ? '확인했어요' : act === 'stop' ? '알람을 끝냈어요' : '저장했어요'); }
+    catch (e) { toast(e.message, true); }
+    load();
+  }
+
   // ---------- 진행판 ----------
   const COLS = ['need_rx', 'rx_ready', 'compounding', 'done', 'recall', 'hold'];
   const match = (o) => !q || [o.patient, o.formula, o.note, o.assignee, o.location].some((v) => (v || '').includes(q));
@@ -138,6 +304,8 @@
     return `
       ${hl.length ? `<div class="warnbox" data-tab="herbs" style="cursor:pointer">🌿 <b>약재 적정재고 미달 ${hl.length}종</b> — ${hl.slice(0, 8).map((h) => esc(h.name)).join(', ')}${hl.length > 8 ? ' 외' : ''}</div>` : ''}
       ${lw.length ? `<div class="warnbox" data-tab="stock" style="cursor:pointer">⚠ <b>재고 부족 — 주문/제작 필요</b><br>${lw.map((x) => `${esc(x.name)} ${x.qty}${esc(x.unit)}${x.min ? ` (최소 ${x.min})` : ''}`).join(' · ')}</div>` : ''}
+      ${(() => { const t = S.orders.filter(needTrack); return t.length ? `<div class="warnbox">📦 <b>로젠 접수할 택배 ${t.length}건</b>: ${t.map((o) => `<a href="#" data-track="${o.id}">${esc(o.patient)} ${esc(roundTxt(o))}</a>`).join(' · ')}</div>` : ''; })()}
+      ${S.photoRead ? `<div class="two" style="margin-bottom:10px"><button class="ab p" data-a="newphoto" style="min-height:50px">📷 사진으로 새 카드</button><button class="ab p" data-a="batch" style="min-height:50px">🏷 조제 사진 한꺼번에</button></div>` : ''}
       <div class="rule"><b>규칙</b> ① 조제 전에 <b>조제 시작</b>을 눌러 내 이름을 건다 ② 처방전 없으면 조제 버튼이 안 나온다 ③ <b>조제완료</b>(보관 위치 기록)가 된 약만 발송할 수 있다</div>
       <input class="search" type="search" placeholder="환자 이름·처방·메모 검색">
       <div class="cols">
@@ -161,8 +329,13 @@
       case 'rx_ready': acts = b('compounding', '조제 시작 (내가 함)', 'p') + b('need_rx', '처방전 없음'); break;
       case 'compounding':
         acts = mine ? b('done', '조제완료', 'p') + b('rx_ready', '조제 취소') : b('done', `${esc(o.assignee)}님 대신 완료처리`);
+        if (o.delivery === '택배') acts += `<button class="ab" data-track="${o.id}">${o.tracking ? '송장 수정' : '📦 송장 입력'}</button>`;
         break;
-      case 'done': acts = b('sent', o.delivery === '택배' ? '택배 발송함' : '환자 수령함', 'p') + b('hold', '보류'); break;
+      case 'done':
+        acts = needTrack(o)
+          ? `<button class="ab p" data-track="${o.id}">📦 로젠 송장 입력</button>` + b('hold', '보류')
+          : b('sent', o.delivery === '택배' ? '택배 발송함' : '환자 수령함', 'p') + (o.delivery === '택배' ? `<button class="ab" data-track="${o.id}">송장 수정</button>` : '') + b('hold', '보류');
+        break;
       case 'sent': acts = b('recall', '회수 필요', 'w'); break;
       case 'hold': acts = b('need_rx', '처방전 필요로') + b('rx_ready', '처방전 받음으로') + b('done', '조제완료로'); break;
       case 'recall': acts = b('done', '회수함 → 보관', 'p') + b('need_rx', '처방전 필요로') + b('hold', '보류'); break;
@@ -170,13 +343,42 @@
     return `<div class="hcard ${o.status}">
       <div><a href="#" class="nm" data-open="${o.id}">${esc(o.patient)}</a><span class="rd">${esc(roundTxt(o))}</span>
         <span class="badge">${esc(o.kind)}</span><span class="badge">${esc(o.delivery)}</span>
-        ${same.length ? '<span class="badge r">⚠ 같은 회차 중복</span>' : ''}</div>
-      <div class="meta">${esc(o.formula || '처방 미기재')}${rxSummary(o) ? ' · ' + esc(rxSummary(o)) : ''}${o.location ? ' · 📦 ' + esc(o.location) : ''} · ${fmt(o.updatedAt)}</div>
+        ${same.length ? '<span class="badge r">⚠ 같은 회차 중복</span>' : ''}
+        ${needTrack(o) ? '<span class="badge r">📦 로젠 접수 필요</span>' : ''}
+        ${o.tracking ? `<span class="badge">✅ 송장 ${esc(o.tracking.slice(-4))}</span>` : ''}
+        ${o.dueDate && ['need_rx', 'rx_ready'].includes(o.status) ? (o.dueDate > S.today ? `<span class="badge">📅 ${md2(o.dueDate)} 조제 예정</span>` : '<span class="badge r">📅 조제할 차례</span>') : ''}
+        ${(o.photos || []).length ? `<span class="badge">📷 ${o.photos.length}</span>` : ''}
+        ${o.weight ? `<span class="badge">⚖️ ${o.weight}g</span>` : ''}
+        ${o.delivery === '택배' && o.status !== 'sent' && msgWhy(o.patient) === '연락처 없음' ? '<span class="badge">📵 연락처 없음</span>' : ''}</div>
+      <div class="meta">${esc(o.formula || '처방 미기재')}${rxSummary(o) ? ' · ' + esc(rxSummary(o)) : ''}${o.pkgDays ? ` · 🗓 ${o.pkgDays}일 패키지(~${md2(o.pkgEnd)})` : ''}${o.location ? ' · 📦 ' + esc(o.location) : ''} · ${fmt(o.updatedAt)}</div>
       ${o.assignee ? `<div class="who">조제: <b>${esc(o.assignee)}</b></div>` : ''}
-      ${o.status === 'sent' ? `<div class="who">${esc(o.delivery)} ${fmt(o.sentAt)} · ${esc(o.history[o.history.length - 1]?.by || '')}</div>` : ''}
+      ${o.status === 'sent' ? `<div class="who">${esc(o.delivery)} ${fmt(o.sentAt)} · ${esc(o.history[o.history.length - 1]?.by || '')}${(() => { const m = (o.messages || []).slice(-1)[0]; return m ? (m.ok ? ' · 💬 알림톡 보냄' : ` · <span style="color:#b3261e">💬 안 보냄(${esc(m.error)})</span>`) : ''; })()}</div>` : ''}
+      ${o.dosage ? `<div class="who">💊 ${esc(o.dosage.length > 40 ? o.dosage.slice(0, 40) + '…' : o.dosage)}</div>` : ''}
       ${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}
-      <div class="acts">${acts}</div>
+      <div class="acts">${acts}${['done', 'sent'].includes(o.status) ? `<button class="ab" data-photo="${o.id}">📷 사진</button>` : ''}</div>
     </div>`;
+  }
+  function openPhoto(id) {
+    const o = S.orders.find((x) => x.id === id); if (!o) return;
+    const n = (o.photos || []).length;
+    sheet(`<h3>${esc(o.patient)} ${esc(roundTxt(o))} 한약 사진</h3>
+      ${n ? `<p class="sub">지금 ${n}장 · <a href="/p/${esc(o.photoToken)}" target="_blank">환자에게 보이는 화면 보기</a></p>` : ''}
+      ${photoInput('aph')}
+      ${S.kakaoPhoto ? (msgWhy(o.patient) ? `<div class="warnbox">💬 카톡 안 보냄: ${esc(msgWhy(o.patient))}</div>` : `<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sendph" style="width:auto" checked> 환자에게 카톡으로 보내기 (${esc(maskPhone(contact(o.patient).phone))})</label>`) : '<p class="sub">카톡 사진 안내는 알림톡 설정 후 사용할 수 있어요.</p>'}
+      <div class="okrow"><button class="ab" data-close>닫기</button>${n && S.kakaoPhoto && !msgWhy(o.patient) ? '<button class="ab" id="resendph">기존 사진 다시 보내기</button>' : ''}<button class="ab p" id="ok">저장</button></div>`, (el) => {
+      const getPh = bindPhotoInput(el, 'aph');
+      const send = !!el.querySelector('#sendph');
+      el.querySelector('#ok').onclick = async () => {
+        if (!getPh().length) return toast('사진을 먼저 찍어 주세요.', true);
+        try { const r = await uploadPhotos(id, getPh(), send && el.querySelector('#sendph').checked); el.remove(); toast(`사진 ${r.photos}장 저장` + msgToast(r.msg, ' · 카톡 보냄'), r.msg && !r.msg.ok && r.msg.error !== '알림톡 미설정'); load(); }
+        catch (e) { toast(e.message, true); }
+      };
+      const rs = el.querySelector('#resendph');
+      if (rs) rs.onclick = async () => {
+        try { const r = await api('POST', `/api/herb/orders/${id}`, { photos: [], sendOnly: true }); el.remove(); toast(r.msg && r.msg.ok ? '카톡 보냄' : '안 보냄: ' + (r.msg ? r.msg.error : ''), !(r.msg && r.msg.ok)); load(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
   }
 
   // ---------- 오늘 요약 ----------
@@ -191,6 +393,7 @@
     return [
       `< ${String(d.getFullYear()).slice(2)}. ${d.getMonth() + 1}. ${d.getDate()}. ${wd} >`,
       '',
+      ...(dueCount() ? [sec('⏰ 15일 확인', S.followups.filter((x) => x.due).map((x) => `${x.patient} (출발 ${md(x.base)}, ${x.days}일째)`)), ''] : []),
       sec('필요처방전', by('need_rx').map((o) => line(o, o.note ? ` → ${o.note}` : ''))),
       '',
       sec('처방전 받음 (조제 전)', by('rx_ready').map((o) => line(o))),
@@ -207,7 +410,7 @@
       '------------------------------',
       '보낸약',
       '',
-      sec('택배', sentToday.filter((o) => o.delivery === '택배').map((o) => line(o))),
+      sec('택배', sentToday.filter((o) => o.delivery === '택배').map((o) => line(o, o.tracking ? ` (로젠 ${o.tracking})` : ''))),
       '',
       sec('직수/내원', sentToday.filter((o) => o.delivery !== '택배').map((o) => line(o))),
       ...(by('recall').length ? ['', sec('⚠ 회수 필요', by('recall').map((o) => line(o, o.note ? ` → ${o.note}` : '')))] : []),
@@ -245,6 +448,216 @@
       <h3 style="margin:16px 4px 8px">최근 재고 변동</h3>
       <div class="hist">${(S.stockLog || []).slice(0, 40).map((l) => `<div><time>${fmt(l.at)}</time><b>${esc(l.by)}</b> ${esc(l.name)} ${l.delta > 0 ? '+' : ''}${l.delta} → ${l.after} · ${esc(l.reason)}</div>`).join('') || '<div class="empty">기록 없음</div>'}</div>`;
   }
+
+  // ---------- 환자 (진행 중 / 진행 끝) ----------
+  const OPEN_ST = ['need_rx', 'rx_ready', 'compounding', 'done', 'hold', 'recall'];
+  function patientList() {
+    const by = new Map();
+    for (const o of S.orders) { if (!by.has(o.patient)) by.set(o.patient, []); by.get(o.patient).push(o); }
+    return [...by].map(([name, list]) => {
+      const sent = list.filter((o) => o.status === 'sent').sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''));
+      const last = sent[0];
+      const open = list.some((o) => OPEN_ST.includes(o.status));
+      // 끝: 진행 중 카드가 없고, 마지막 발송이 마지막 회차(또는 회차 정보 없음)
+      const done = !open && !!last && (!last.total || !last.round || last.round >= last.total);
+      return { name, list, last, open, done, formulas: [...new Set(list.map((o) => o.formula).filter(Boolean))], c: contact(name) };
+    });
+  }
+  const quarter = (d = new Date()) => `${d.getFullYear()}년 ${Math.floor(d.getMonth() / 3) + 1}분기`;
+  function patientsHTML() {
+    const all = patientList().filter((x) => !q || x.name.includes(q));
+    const active = all.filter((x) => !x.done), done = all.filter((x) => x.done).sort((a, b) => (b.last.sentAt || '').localeCompare(a.last.sentAt || ''));
+    const ev = done.filter((x) => x.c.phone && x.c.adConsent);
+    const row = (x) => `<div class="hcard ${x.done ? 'sent' : 'rx_ready'}">
+      <div><b class="nm">${esc(x.name)}</b> ${x.last ? `<span class="rd">${esc(roundTxt(x.last))}</span>` : ''}
+        ${x.c.phone ? `<span class="badge">📱 ${esc(maskPhone(x.c.phone))}</span>` : '<span class="badge">📵 연락처 없음</span>'}
+        ${x.c.adConsent ? '<span class="badge">이벤트 동의</span>' : ''}</div>
+      <div class="meta">${esc(x.formulas.join(', ') || '처방 미기재')}${(() => { const pk = [...x.list].reverse().find((o) => o.pkgDays); return pk ? ` · 🗓 ${pk.pkgDays}일 (~${md2(pk.pkgEnd)})` : ''; })()} · 카드 ${x.list.length}장${x.last ? ` · 마지막 발송 ${fmt(x.last.sentAt)}` : ''}</div>
+      <div class="acts"><button class="ab" data-pcontact="${esc(x.name)}">연락처·동의</button>${x.done ? `<button class="ab" data-again="${esc(x.name)}">재처방 카드 만들기</button>` : ''}</div>
+    </div>`;
+    return `<input class="search" type="search" placeholder="환자 이름 검색">
+      <div class="rule"><b>${quarter()} 이벤트 안내 대상</b>: 진행이 끝났고 <b>이벤트 수신 동의</b>를 받은 환자 <b>${ev.length}명</b>
+        <br>이벤트·할인 안내는 광고라서 <b>이벤트 수신 동의</b>를 따로 받은 환자에게만 보낼 수 있어요. 문구는 의료광고 심의 기준을 지켜야 해요.
+        <p style="margin:8px 0 0"><button class="ab p" data-a="evcsv" ${ev.length ? '' : 'disabled'}>⬇ 대상 명단 받기 (솔라피 대량발송용)</button></p></div>
+      <div class="cols">
+        <div class="col compounding"><h2>진행 중 <span>${active.length}</span></h2>${active.map(row).join('') || '<div class="empty">없음</div>'}</div>
+        <div class="col"><h2>진행 끝 <span>${done.length}</span></h2>${done.map(row).join('') || '<div class="empty">없음</div>'}</div>
+      </div>`;
+  }
+  function openContact(name) {
+    const c = contact(name);
+    sheet(`<h3>${esc(name)} 연락처·동의</h3>
+      <form id="pc">
+        <label class="f"><span>휴대폰 번호</span><input name="phone" type="tel" value="${esc(c.phone)}" placeholder="01012345678"></label>
+        <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="consent" style="width:auto" ${c.consent ? 'checked' : ''}> 알림톡(조제·배송 안내) 수신 동의</label>
+        <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="ad" style="width:auto" ${c.adConsent ? 'checked' : ''}> 이벤트·할인 안내(광고) 수신 동의 <small>(따로 받은 경우만)</small></label>
+        <div class="okrow"><button type="button" class="ab" data-close>닫기</button><button class="ab p">저장</button></div>
+      </form>`, (el) => {
+      const f = el.querySelector('#pc');
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        try { await api('POST', '/api/herb/contact', { patient: name, phone: f.phone.value, consent: f.consent.checked, adConsent: f.ad.checked }); el.remove(); toast('저장했어요'); load(); }
+        catch (err) { toast(err.message, true); }
+      };
+    });
+  }
+
+  // ---------- 푸시 알림 ----------
+  const pushOK = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const isIOS = /iPhone|iPad/.test(navigator.userAgent);
+  const b64ToBytes = (b) => { const s = atob((b + '='.repeat((4 - (b.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
+  async function mySub() { const r = await navigator.serviceWorker.ready; return r.pushManager.getSubscription(); }
+  async function pushStatus() {
+    const el = document.getElementById('pushstat'); if (!el) return;
+    if (!pushOK()) { el.innerHTML = isIOS ? '아이폰은 <b>홈 화면에 앱으로 설치한 뒤</b> 그 앱에서 켤 수 있어요 (iOS 16.4 이상).' : '이 브라우저는 알림을 지원하지 않아요. 크롬을 써 주세요.'; return; }
+    if (Notification.permission === 'denied') { el.innerHTML = '알림이 <b>차단</b>되어 있어요. 폰 설정 → 앱/사이트 알림에서 허용해 주세요.'; return; }
+    const sub = await mySub().catch(() => null);
+    el.innerHTML = sub
+      ? '✅ 이 폰은 알림을 받고 있어요. <button class="ab" data-a="pushtest">테스트 보내기</button> <button class="ab w" data-a="pushoff">끄기</button>'
+      : '<button class="ab p" data-a="pushon">🔔 이 폰 알림 켜기</button>';
+  }
+  async function pushOn() {
+    try {
+      if (await Notification.requestPermission() !== 'granted') { toast('알림을 허용해야 받을 수 있어요.', true); return pushStatus(); }
+      const reg = await navigator.serviceWorker.ready;
+      const { key } = await api('GET', '/api/herb/push/key');
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && sub.options.applicationServerKey && btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey))) !== btoa(String.fromCharCode(...b64ToBytes(key)))) { await sub.unsubscribe(); sub = null; }
+      sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+      await api('POST', '/api/herb/push/subscribe', { sub: sub.toJSON() });
+      toast('알림을 켰어요'); await load(); pushStatus();
+    } catch (e) { toast('알림을 켜지 못했어요: ' + e.message, true); }
+  }
+
+  // ---------- 조제 사진 한꺼번에 올리기 ----------
+  // 단톡방에 올리던 사진(라벨 → 저울 순서)을 그대로 골라 올리면, 라벨 이름으로 카드에 나눠 붙이고 한 번에 조제완료
+  function openBatch() {
+    sheet(`<h3>🏷 조제 사진 한꺼번에 올리기</h3>
+      <p class="sub">여러 환자의 <b>라벨 사진 → 저울 사진</b>을 찍은 순서대로 고르세요. 앱이 라벨의 이름을 읽어 카드에 나눠 붙여요.</p>
+      <div class="two"><label class="ab p" style="text-align:center;min-height:48px;line-height:30px;cursor:pointer">🖼 사진 고르기<input type="file" accept="image/*" multiple id="bpick" hidden></label>
+      <label class="ab" style="text-align:center;min-height:48px;line-height:30px;cursor:pointer">📷 바로 찍기<input type="file" accept="image/*" capture="environment" multiple id="bcam" hidden></label></div>
+      <div id="bbody"></div>`, (el) => {
+      const files = [];
+      const start = async () => {
+        const body = el.querySelector('#bbody');
+        body.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 ${files.length}장 읽는 중… <span id="bprog">0</span>/${files.length}</div>`;
+        const items = files.map((f) => ({ f, data: null, r: null }));
+        let done = 0, i = 0;
+        const worker = async () => {
+          while (i < items.length) {
+            const it = items[i++];
+            try { it.data = await shrink(it.f, 1280); it.r = await api('POST', '/api/herb/scan-label', { image: it.data }); }
+            catch (e) { it.r = { kind: 'other', name: '', weight: null, error: e.message }; }
+            el.querySelector('#bprog') && (el.querySelector('#bprog').textContent = ++done);
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+        // 순서대로 묶기: 라벨이 나오면 새 환자, 저울/기타는 바로 앞 환자에 붙임
+        const groups = []; let cur = null;
+        for (const it of items) {
+          if (it.r.kind === 'label' && it.r.name && (!cur || cur.name !== it.r.name)) { cur = { name: it.r.name, labels: [], scales: [], weight: null }; groups.push(cur); }
+          if (!cur) { cur = { name: '', labels: [], scales: [], weight: null }; groups.push(cur); }
+          if (it.r.kind === 'scale') { cur.scales.push(it.data); if (it.r.weight) cur.weight = it.r.weight; }
+          else cur.labels.push(it.data);
+        }
+        renderReview(el, groups);
+      };
+      const add = (inp) => (inp.onchange = () => { for (const f of inp.files) if (files.length < 40) files.push(f); inp.value = ''; if (files.length) start(); });
+      add(el.querySelector('#bpick')); add(el.querySelector('#bcam'));
+    });
+  }
+  function renderReview(el, groups) {
+    const cands = S.orders.filter((o) => ['compounding', 'rx_ready', 'done', 'need_rx'].includes(o.status));
+    const rank = { compounding: 0, rx_ready: 1, done: 2, need_rx: 3 };
+    for (const g of groups) {
+      const m = cands.filter((o) => o.patient === g.name).sort((a, b) => rank[a.status] - rank[b.status] || (a.round || 0) - (b.round || 0))[0];
+      g.card = m ? m.id : '';
+    }
+    const opt = (g) => `<option value="">— 건너뛰기 —</option>` + cands.map((o) => `<option value="${o.id}" ${o.id === g.card ? 'selected' : ''}>${esc(o.patient)} ${esc(roundTxt(o))} · ${esc(S.statuses[o.status])}</option>`).join('');
+    el.querySelector('#bbody').innerHTML = `
+      ${groups.map((g, k) => `<div class="hcard ${g.card ? 'done' : 'recall'}" data-g="${k}">
+        <div><b class="nm">${esc(g.name || '이름 못 읽음')}</b> <span class="badge">🏷 ${g.labels.length}</span> <span class="badge">⚖️ ${g.scales.length}</span></div>
+        <div class="thumbs">${[...g.labels, ...g.scales].slice(0, 6).map((d) => `<img src="data:image/jpeg;base64,${d}">`).join('')}</div>
+        <label class="f"><span>붙일 카드</span><select data-card>${opt(g)}</select></label>
+        <div data-warn></div>
+        <label class="f"><span>무게 (g)</span><input data-wt type="number" inputmode="numeric" value="${g.weight || ''}"></label>
+      </div>`).join('')}
+      <div class="f"><span>보관 위치 (모두)</span><div class="seg" id="bloc">${['냉동', '냉장', '택배 선반', '데스크'].map((x, i) => `<button type="button" class="${i === 0 ? 'on' : ''}" data-v="${x}">${x}</button>`).join('')}</div></div>
+      ${S.kakaoPhoto ? '<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bsend" checked style="width:auto"> 라벨 사진을 환자에게 카톡으로 보내기 (수신동의 환자만)</label>' : ''}
+      <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="bok">확인 · 한 번에 조제완료</button></div>`;
+    const warn = (box) => {
+      const o = S.orders.find((x) => x.id === box.querySelector('[data-card]').value);
+      box.className = `hcard ${o ? (o.status === 'need_rx' ? 'recall' : 'done') : 'hold'}`;
+      box.querySelector('[data-warn]').innerHTML = o && o.status === 'need_rx' ? '<div class="warnbox">⛔ 처방전이 없는 카드예요. 처방전 받음 처리 후 올려 주세요.</div>' : '';
+    };
+    el.querySelectorAll('[data-g]').forEach((box) => { warn(box); box.querySelector('[data-card]').onchange = () => warn(box); });
+    bindSeg(el);
+    el.querySelector('#bloc').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; el.querySelectorAll('#bloc button').forEach((x) => x.classList.toggle('on', x === b)); };
+    el.querySelector('#bok').onclick = async () => {
+      const btn = el.querySelector('#bok'); btn.disabled = true;
+      const loc = el.querySelector('#bloc .on')?.dataset.v || '냉동';
+      const send = !!el.querySelector('#bsend')?.checked;
+      const res = [];
+      for (const box of el.querySelectorAll('[data-g]')) {
+        const g = groups[Number(box.dataset.g)], id = box.querySelector('[data-card]').value;
+        if (!id) continue;
+        await load();
+        let o = S.orders.find((x) => x.id === id);
+        try {
+          if (!o) throw new Error('카드를 찾을 수 없어요');
+          if (o.status === 'need_rx') throw new Error('처방전 없음');
+          if (o.status === 'rx_ready') o = await api('POST', `/api/herb/orders/${id}/move`, { to: 'compounding', version: o.version });
+          if (o.status === 'compounding') o = await api('POST', `/api/herb/orders/${id}/move`, { to: 'done', version: o.version, location: loc });
+          const r = await uploadPhotos(id, g.labels, send, g.scales, Number(box.querySelector('[data-wt]').value) || null);
+          res.push(`✅ ${o.patient} ${roundTxt(o)}${r.weight ? ` ${r.weight}g` : ''}${msgToast(r.msg, ' · 카톡')}`);
+        } catch (e) { res.push(`❌ ${g.name || '이름 없음'}: ${e.message}`); }
+      }
+      el.querySelector('#bbody').innerHTML = `<div class="hist">${res.map((x) => `<div>${esc(x)}</div>`).join('') || '<div>처리한 카드가 없어요</div>'}</div><div class="okrow"><button class="ab p" data-close>닫기</button></div>`;
+      load();
+    };
+  }
+
+  // ---------- 설정 ----------
+  function settingsHTML() {
+    return `<div class="panel" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px">
+        <h3>직원 이름</h3>
+        <p class="sub">쉼표로 구분해서 적으세요.</p>
+        <input id="staffin" class="search" value="${esc(S.staff.join(', '))}">
+        <button class="ab p" data-a="savestaff">저장</button>
+      </div>
+      <p><a class="ab p" href="/herb-link.html" style="display:inline-block;text-decoration:none">🔗 오케이차트 연결 버튼 설치</a></p>
+      <div class="rule" id="pushbox"><b>🔔 이 폰으로 알림 받기</b><br>
+        조제할 약, 로젠 접수 필요, 회수, 재고 부족, 15일 확인 환자(아침 1회)를 알려 줘요. 잠금화면에는 이름이 가려져 보여요 (김○수).<br>
+        <span id="pushstat">확인 중…</span><br>
+        <small>지금 알림 받는 폰: ${(S.pushDevices || []).length ? esc((S.pushDevices || []).join(', ')) : '없음'}</small></div>
+      <div class="rule"><b>📱 휴대폰에 앱으로 설치</b><br>
+        ${matchMedia('(display-mode: standalone)').matches ? '✅ 지금 앱으로 쓰고 있어요.'
+          : installEvt ? '<button class="ab p" data-a="install">홈 화면에 앱 설치</button>'
+          : /iPhone|iPad/.test(navigator.userAgent) ? '사파리 아래 <b>공유(□↑)</b> → <b>홈 화면에 추가</b>'
+          : '크롬 오른쪽 위 <b>⋮</b> → <b>앱 설치</b> 또는 <b>홈 화면에 추가</b>'}</div>
+      <p><button class="ab" data-a="csv">⬇ 전체 목록 엑셀(CSV) 받기</button></p>
+      <p><button class="ab w" data-a="logout">로그아웃</button></p>`;
+  }
+
+  // ---------- 시트(팝업) ----------
+  function sheet(html, onMount) {
+    const el = document.createElement('div');
+    el.className = 'sheet';
+    el.innerHTML = `<div class="in">${html}</div>`;
+    el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('[data-close]')) el.remove(); });
+    document.body.appendChild(el);
+    onMount && onMount(el);
+    return el;
+  }
+  const segHTML = (name, opts, val) => `<div class="seg" data-seg="${name}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(v) === String(val) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  function bindSeg(el) {
+    el.querySelectorAll('[data-seg]').forEach((g) => g.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      g.dispatchEvent(new Event('change'));
+    }));
+  }
+  const segVal = (el, name) => el.querySelector(`[data-seg="${name}"] .on`)?.dataset.v;
 
   // ---------- 약재·처방 ----------
   const findRecipe = (name) => { const n = (name || '').replace(/\s/g, ''); return n ? (S.recipes || []).find((r) => r.name.replace(/\s/g, '') === n) : null; };
@@ -289,7 +702,7 @@
     fi.onchange = async () => {
       const file = fi.files[0]; if (!file) return;
       try {
-        const rows = (await window.readSheetFile(file)).map((r) => r.map((c) => String(c ?? '').trim()));
+        const rows = Array.from(await window.readSheetFile(file), (r) => Array.from(r || [], (c) => String(c ?? '').trim()));
         fi.dataset.kind === 'herbs' ? previewHerbs(rows) : previewRecipes(rows);
       } catch (e) { toast(e.message, true); }
     };
@@ -377,39 +790,6 @@
     });
   }
 
-  // ---------- 설정 ----------
-  function settingsHTML() {
-    return `<div class="panel" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px">
-        <h3>직원 이름</h3>
-        <p class="sub">쉼표로 구분해서 적으세요.</p>
-        <input id="staffin" class="search" value="${esc(S.staff.join(', '))}">
-        <button class="ab p" data-a="savestaff">저장</button>
-      </div>
-      <p><a class="ab p" href="/herb-link.html" style="display:inline-block;text-decoration:none">🔗 오케이차트 연결 버튼 설치</a></p>
-      <p><button class="ab" data-a="csv">⬇ 전체 목록 엑셀(CSV) 받기</button></p>
-      <p><button class="ab w" data-a="logout">로그아웃</button></p>`;
-  }
-
-  // ---------- 시트(팝업) ----------
-  function sheet(html, onMount) {
-    const el = document.createElement('div');
-    el.className = 'sheet';
-    el.innerHTML = `<div class="in">${html}</div>`;
-    el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('[data-close]')) el.remove(); });
-    document.body.appendChild(el);
-    onMount && onMount(el);
-    return el;
-  }
-  const segHTML = (name, opts, val) => `<div class="seg" data-seg="${name}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(v) === String(val) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-  function bindSeg(el) {
-    el.querySelectorAll('[data-seg]').forEach((g) => g.addEventListener('click', (e) => {
-      const b = e.target.closest('button'); if (!b) return;
-      g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
-      g.dispatchEvent(new Event('change'));
-    }));
-  }
-  const segVal = (el, name) => el.querySelector(`[data-seg="${name}"] .on`)?.dataset.v;
-
   // ---------- 처방 상세 (차트 처방 화면과 같은 항목) ----------
   const itemsToText = (items) => (items || []).map((i) => `${i.herb} ${i.dose}`).join(' ');
   const parseItems = (t) => [...String(t || '').matchAll(/([가-힣A-Za-z()]+)\s*([\d.]+)\s*g?/g)].map((m) => ({ herb: m[1], dose: Number(m[2]) })).filter((i) => i.dose > 0);
@@ -427,7 +807,6 @@
         <label class="f"><span>1팩 용량(cc)</span><input name="cc" type="number" inputmode="numeric" value="${o.cc ?? ''}"></label>
       </div>
       <div class="two">
-        <label class="f"><span>복용법</span><input name="dosage" value="${esc(o.dosage || '')}" placeholder="예: (1/2) 하루3번"></label>
         <label class="f"><span>진단(항목)</span><input name="diag" value="${esc(o.diag || '')}" placeholder="예: 보약, 타박"></label>
       </div></details>`;
   }
@@ -455,18 +834,23 @@
   }
   const readRx = (f) => ({
     items: parseItems(f.itemsText.value), packsPerDay: f.packsPerDay.value || null, days: f.days.value || null,
-    packs: f.packs.value || null, cc: f.cc.value || null, dosage: f.dosage.value, diag: f.diag.value,
+    packs: f.packs.value || null, cc: f.cc.value || null, diag: f.diag.value,
   });
 
   function openNew(pre = {}) {
     const chips = (name, list) => (list && list.length > 1 ? `<div class="seg cand" data-cand="${name}">${list.slice(0, 8).map((v) => `<button type="button">${esc(v)}</button>`).join('')}</div>` : '');
     sheet(`<h3>새 한약 카드</h3>
+      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 차트·처방전 사진으로 채우기<input type="file" accept="image/*" capture="environment" id="photo" hidden></label></p><div id="photomsg"></div>` : ''}
       ${pre.fromChart ? '<div class="warnbox" style="background:var(--gl);color:var(--gd)">차트 화면에서 읽어 왔어요. <b>이름·처방이 맞는지 확인</b>하고, 후보가 여러 개면 맞는 것을 눌러 주세요.</div>' : ''}
       <form id="nf">
         <label class="f"><span>환자 이름 *</span><input name="patient" required autocomplete="off" value="${esc(pre.patient || '')}"></label>${chips('patient', pre.patients)}
         <div id="dupwarn"></div>
         <label class="f"><span>처방</span><input name="formula" placeholder="예: 당귀수산" list="formulas" value="${esc(pre.formula || '')}"></label>${chips('formula', pre.formulas)}
+        ${doseHTML('')}
         <datalist id="formulas">${[...(S.recipes || []).map((r) => r.name), ...S.stock.map((s) => s.name)].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+        <div class="f"><span>결제한 패키지 일수 (총 회차 자동 · 1회차 = ${S.cycle || 15}일)</span>
+          ${segHTML('pkg', (S.pkgPresets || []).map((d) => [d, `${d}일`]), '')}
+          <input name="pkgDays" type="number" min="15" max="730" inputmode="numeric" placeholder="직접 입력 (일)" style="margin-top:6px"><small id="pkginfo" style="color:var(--mut)"></small></div>
         <div class="two">
           <label class="f"><span>이번 회차</span><input name="round" type="number" min="1" max="99" inputmode="numeric"></label>
           <label class="f"><span>총 회차</span><input name="total" type="number" min="1" max="99" inputmode="numeric" value="6"></label>
@@ -477,6 +861,9 @@
         <div class="f"><span>처방전</span>${segHTML('rx', [['0', '아직 없음'], ['1', '받았음']], pre.fromChart ? '1' : '0')}</div>
         <div class="f"><span>구분</span>${segHTML('kind', [['비급여', '비급여'], ['자보', '자보'], ['기타', '기타']], '비급여')}</div>
         <div class="f"><span>받는 방법</span>${segHTML('delivery', [['택배', '택배'], ['직수', '직수'], ['내원', '내원']], '택배')}</div>
+        <label class="f"><span>휴대폰 번호 (알림톡용 · 선택)</span><input name="phone" type="tel" placeholder="01012345678"></label>
+        <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="consent" style="width:auto"> 알림톡 수신 동의 받음</label>
+        <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="adConsent" style="width:auto"> 이벤트·할인 안내(광고) 수신 동의 받음</label>
         <label class="f"><span>메모</span><textarea name="note" rows="2" placeholder="예: 전화로 지을 예정, 처방전 있는지 확인">${esc(pre.note || '')}</textarea></label>
         <div class="err" id="ne"></div>
         <div class="okrow"><button type="button" class="ab" data-close>취소</button><button class="ab p">만들기</button></div>
@@ -500,13 +887,28 @@
         // 지난 회차 처방 그대로 이어받기 (가미 포함)
         if (!f.itemsText.value.trim() && past.items?.length) {
           f.itemsText.value = itemsToText(past.items);
-          ['packsPerDay', 'days', 'packs', 'cc', 'dosage', 'diag'].forEach((k) => { if (past[k] != null && !f[k].value) f[k].value = past[k]; });
+          ['packsPerDay', 'days', 'packs', 'cc', 'diag'].forEach((k) => { if (past[k] != null && !f[k].value) f[k].value = past[k]; });
           f.itemsText.dispatchEvent(new Event('input'));
         }
         if (!f.formula.value && past.formula) f.formula.value = past.formula;
         const setSeg = (n, v) => el.querySelectorAll(`[data-seg="${n}"] button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
         setSeg('delivery', past.delivery); setSeg('kind', past.kind);
+        const c = contact(nm); if (c.phone && !f.phone.value) f.phone.value = c.phone; if (c.consent) f.consent.checked = true; if (c.adConsent) f.adConsent.checked = true;
       };
+      const pkgApply = () => {
+        const d = Number(f.pkgDays.value);
+        const info = el.querySelector('#pkginfo');
+        if (d >= 15) {
+          f.total.value = Math.ceil(d / (S.cycle || 15)); if (!f.round.value) f.round.value = 1;
+          const end = new Date(Date.parse(S.today) + d * 86400000).toISOString().slice(0, 10);
+          info.textContent = ` → 총 ${f.total.value}회차 · 종료 ${md2(end)}`;
+        } else info.textContent = '';
+      };
+      el.querySelector('[data-seg="pkg"]').addEventListener('change', () => { f.pkgDays.value = segVal(el, 'pkg') || ''; pkgApply(); });
+      f.pkgDays.addEventListener('input', () => { el.querySelectorAll('[data-seg="pkg"] button').forEach((x) => x.classList.toggle('on', x.dataset.v === f.pkgDays.value)); pkgApply(); });
+      bindDose(el, f);
+      // 처방을 고르면 그 처방의 지난 복용법 자동 채움
+      f.formula.addEventListener('change', () => { const d = (S.dosageByFormula || {})[f.formula.value.trim()]; if (d && !f.dosage.value) f.dosage.value = d; });
       el.querySelectorAll('[data-cand]').forEach((g) => g.addEventListener('click', (e) => {
         const b = e.target.closest('button'); if (!b) return;
         f[g.dataset.cand].value = b.textContent;
@@ -521,14 +923,38 @@
       bindRx(el, f);
       f.patient.addEventListener('input', warn);
       f.patient.addEventListener('change', fillNext);
+      const ph = el.querySelector('#photo');
+      if (ph) ph.onchange = async () => {
+        const file = ph.files[0]; if (!file) return;
+        const msg = el.querySelector('#photomsg');
+        msg.innerHTML = '<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 읽는 중… (5~15초)</div>';
+        try {
+          const d = await api('POST', '/api/herb/scan', { image: await shrink(file) });
+          const set = (k, v) => { if (v) f[k].value = v; };
+          set('patient', d.patient); set('formula', d.formula); set('round', d.round); set('total', d.total); set('phone', d.phone);
+          if (d.chartNo && !f.note.value.includes(d.chartNo)) f.note.value = [f.note.value, `차트번호 ${d.chartNo}`, d.memo].filter(Boolean).join(' / ');
+          else if (d.memo) f.note.value = [f.note.value, d.memo].filter(Boolean).join(' / ');
+          if (d.delivery) el.querySelectorAll('[data-seg="delivery"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === d.delivery));
+          const others = d.otherNames.filter((n) => n !== d.patient);
+          msg.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">📷 사진에서 읽었어요. <b>이름·처방·회차가 맞는지 꼭 확인</b>하세요.${d.patient ? '' : '<br><b>환자 이름을 못 읽었어요.</b> 직접 넣어 주세요.'}</div>`
+            + (others.length ? `<div class="seg cand">${others.map((n) => `<button type="button" data-pick="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : '');
+          msg.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => { f.patient.value = b.dataset.pick; warn(); fillNext(); }));
+          warn(); fillNext();
+        } catch (err) { msg.innerHTML = `<div class="warnbox">${esc(err.message)}</div>`; }
+        ph.value = '';
+      };
       if (f.patient.value) { warn(); fillNext(); }
       f.onsubmit = async (e) => {
         e.preventDefault();
         const body = {
           patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null, ...readRx(f),
           hasRx: segVal(el, 'rx') === '1', kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), note: f.note.value,
+          phone: f.phone.value, consent: f.consent.checked, adConsent: f.adConsent.checked, pkgDays: Number(f.pkgDays.value) || 0, dosage: f.dosage.value,
         };
-        try { await api('POST', '/api/herb/orders', body); el.remove(); toast('카드를 만들었어요'); load(); }
+        try {
+          const r = await api('POST', '/api/herb/orders', body);
+          el.remove(); toast('카드를 만들었어요' + msgToast(r.welcome, ' · 시작 인사 카톡 보냄'), r.welcome && !r.welcome.ok && r.welcome.error !== '알림톡 미설정' && r.welcome.error !== '연락처 없음'); load();
+        }
         catch (err) {
           if (err.status === 409 && err.data?.dupId) {
             el.querySelector('#ne').innerHTML = `${esc(err.message)}<br><button type="button" class="ab w" id="force">그래도 새로 만들기</button>`;
@@ -569,17 +995,34 @@
         ${o.status === 'compounding' && o.assignee && o.assignee !== me() ? `<div class="warnbox">${esc(o.assignee)}님이 조제중인 카드예요. 정말 완료된 걸 확인했나요?</div>` : ''}
         <label class="f"><span>보관 위치 *</span><input id="loc" value="${esc(o.location)}" placeholder="예: 냉동 A칸, 택배 선반"></label>
         <div class="seg" style="margin-bottom:6px">${['냉동', '냉장', '택배 선반', '데스크'].map((x) => `<button type="button" data-loc="${x}">${x}</button>`).join('')}</div>
+        <div class="f"><span>🏷 라벨 사진 (환자에게 카톡으로 가요)</span>${photoInput('dph')}</div>
+        <div class="f"><span>⚖️ 저울 사진 (내부 기록용, 환자에게 안 감)</span>${photoInput('dsc')}</div>
+        <label class="f"><span>무게 (g)</span><input id="wt" type="number" inputmode="numeric" min="1" max="20000" placeholder="예: 868"></label>
+        ${S.kakaoPhoto ? `<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sendph" style="width:auto" checked ${msgWhy(o.patient) ? 'disabled' : ''}> 사진을 환자에게 카톡으로 보내기 ${msgWhy(o.patient) ? `<small>(${esc(msgWhy(o.patient))})</small>` : `<small>${esc(maskPhone(contact(o.patient).phone))}</small>`}</label>` : ''}
         ${o.status === 'compounding' ? useHTML('done', () => '') : ''}
         ${o.status === 'compounding' ? herbDeductHTML(o) : ''}
         <label class="f"><span>메모 (선택)</span><input id="mn"></label>
         <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">완료</button></div>`, (el) => {
         el.querySelectorAll('[data-loc]').forEach((b) => (b.onclick = () => { el.querySelector('#loc').value = b.dataset.loc; }));
+        const getPh = bindPhotoInput(el, 'dph'), getSc = bindPhotoInput(el, 'dsc');
         el.querySelector('#ok').onclick = async () => {
-          try { await api('POST', `/api/herb/orders/${id}/move`, { ...body, location: el.querySelector('#loc').value, note: el.querySelector('#mn').value, use: readUse(el, 'done'), deductHerbs: el.querySelector('#dh') ? el.querySelector('#dh').checked : false }); el.remove(); toast('조제완료'); load(); }
+          try {
+            await api('POST', `/api/herb/orders/${id}/move`, { ...body, location: el.querySelector('#loc').value, note: el.querySelector('#mn').value, use: readUse(el, 'done'), deductHerbs: el.querySelector('#dh') ? el.querySelector('#dh').checked : false });
+            el.remove();
+            let extra = '';
+            const wt = Number(el.querySelector('#wt').value) || null;
+            if (getPh().length || getSc().length || wt) {
+              toast('조제완료 · 사진 올리는 중…');
+              const r = await uploadPhotos(id, getPh(), !!el.querySelector('#sendph')?.checked, getSc(), wt);
+              extra = ` · 라벨 ${r.photos}장${r.weight ? ` · ${r.weight}g` : ''}` + msgToast(r.msg, ' · 카톡 보냄');
+            }
+            toast('조제완료' + extra); load();
+          }
           catch (e) { toast(e.message, true); if (e.status === 409) { el.remove(); load(); } }
         };
       });
     }
+    if (to === 'sent' && needTrack(o)) return openTrack(id, () => move(id, to));
     if (to === 'sent') {
       // 잘못 보내는 사고 방지: 보내기 직전 한 번 더 확인
       return sheet(`<h3>보내기 전 확인</h3>
@@ -587,17 +1030,21 @@
           환자: <b style="font-size:18px">${esc(o.patient)}</b><br>
           처방: <b>${esc(o.formula || '미기재')}</b> · 회차: <b>${esc(roundTxt(o) || '-')}</b><br>
           보관 위치: <b>${esc(o.location || '-')}</b> · 조제: ${esc(o.assignee || '-')}<br>
-          방법: <b>${esc(o.delivery)}</b></div>
+          방법: <b>${esc(o.delivery)}</b>${o.tracking ? ` · 송장 <b>${esc(o.tracking)}</b>` : ''}</div>
+        ${o.delivery === '택배' ? (msgWhy(o.patient)
+          ? `<div class="warnbox">💬 환자 알림톡 <b>안 보냄</b>: ${esc(msgWhy(o.patient))}. <a href="#" data-open="${o.id}">연락처·동의 넣기</a></div>`
+          : `<div class="warnbox" style="background:var(--gl);color:var(--gd)">💬 발송 완료를 누르면 <b>${esc(maskPhone(contact(o.patient).phone))}</b>로 배송 안내 알림톡이 갑니다.</div>`) : ''}
         <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="chk" style="width:auto"> 약 봉투의 이름·처방이 위와 같은 것을 눈으로 확인했어요</label>
         ${o.delivery === '택배' ? useHTML('sent', (x) => (x.name === '택배 박스' ? 1 : '')) : ''}
-        <label class="f"><span>메모 (송장번호 등)</span><input id="mn"></label>
+        <label class="f"><span>메모</span><input id="mn"></label>
         <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok" disabled>${o.delivery === '택배' ? '발송 완료' : '수령 완료'}</button></div>`, (el) => {
         const ok = el.querySelector('#ok');
         el.querySelector('#chk').onchange = (e) => { ok.disabled = !e.target.checked; };
         ok.onclick = async () => {
           try {
             const r = await api('POST', `/api/herb/orders/${id}/move`, { ...body, note: el.querySelector('#mn').value, use: o.delivery === '택배' ? readUse(el, 'sent') : [] });
-            el.remove(); toast(r.nextCard ? `발송 완료 · ${o.patient}님 ${r.nextCard.round}회차 카드 자동 생성` : '발송 기록 완료'); load();
+            const mt = r.msg ? (r.msg.ok ? ' · 알림톡 보냄' : ` · 알림톡 안 보냄(${r.msg.error})`) : '';
+            el.remove(); toast((r.nextCard ? `발송 완료 · ${r.nextCard.round}회차 카드 자동 생성` : '발송 기록 완료') + mt, r.msg && !r.msg.ok && r.msg.error !== '알림톡 미설정'); load();
           }
           catch (e) { toast(e.message, true); if (e.status === 409) { el.remove(); load(); } }
         };
@@ -657,12 +1104,24 @@
         </div>
         <label class="f"><span>첩수</span><input name="cheop" type="number" value="${o.cheop ?? ''}"></label>
         ${rxHTML(o, true)}
+        <label class="f"><span>패키지 일수${o.pkgStart ? ` (결제 ${md2(o.pkgStart)} → 종료 ${md2(o.pkgEnd)})` : ''} · 비우면 없음</span><input name="pkgDays" type="number" min="15" max="730" inputmode="numeric" value="${o.pkgDays || ''}"></label>
         <div class="f"><span>구분</span>${segHTML('kind', [['비급여', '비급여'], ['자보', '자보'], ['기타', '기타']], o.kind)}</div>
         <div class="f"><span>받는 방법</span>${segHTML('delivery', [['택배', '택배'], ['직수', '직수'], ['내원', '내원']], o.delivery)}</div>
+        ${doseHTML(o.dosage)}
         <label class="f"><span>보관 위치</span><input name="location" value="${esc(o.location)}"></label>
+        ${['need_rx', 'rx_ready'].includes(o.status) ? `<label class="f"><span>조제 예정일 (이 날 알림)</span><input name="dueDate" type="date" value="${esc(o.dueDate || '')}"></label>` : ''}
+        ${o.delivery === '택배' ? `<label class="f"><span>로젠 송장번호</span><input name="tracking" inputmode="numeric" value="${esc(o.tracking || '')}"></label>` : ''}
         <label class="f"><span>메모</span><textarea name="note" rows="2">${esc(o.note)}</textarea></label>
         <div class="okrow"><button type="button" class="ab" data-close>닫기</button><button class="ab p">수정 저장</button></div>
       </form>
+      <h4 style="margin:18px 0 6px">환자 연락 (알림톡)</h4>
+      <form id="cf">
+        <label class="f"><span>휴대폰 번호</span><input name="phone" type="tel" value="${esc(contact(o.patient).phone)}" placeholder="01012345678"></label>
+        <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="consent" style="width:auto" ${contact(o.patient).consent ? 'checked' : ''}> 환자가 카카오 알림톡(진료·배송 안내) 수신에 <b>동의</b>했어요</label>
+        <button class="ab">연락처 저장</button>
+        ${o.status === 'sent' && o.tracking ? '<button type="button" class="ab" id="resend">💬 배송 안내 다시 보내기</button>' : ''}
+      </form>
+      ${(o.messages || []).length ? `<div class="hist">${[...o.messages].reverse().map((m) => `<div><time>${fmt(m.at)}</time>${esc(m.type)} ${m.ok ? '✅ 보냄' : '❌ ' + esc(m.error)}</div>`).join('')}</div>` : ''}
       <h4 style="margin:18px 0 6px">기록</h4>
       <div class="hist">${[...o.history].reverse().map((h) => `<div><time>${fmt(h.at)}</time><b>${esc(h.by)}</b> ${h.from && h.from !== h.to ? esc(S.statuses[h.from]) + ' → ' : ''}${esc(S.statuses[h.to])}${h.note ? ' · ' + esc(h.note) : ''}</div>`).join('')}</div>
       <p><button class="ab p" id="print">🖨 처방전 출력</button></p>
@@ -676,11 +1135,26 @@
           await api('PATCH', `/api/herb/orders/${id}`, {
             version: o.version, patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null, ...readRx(f),
             kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), location: f.location.value, note: f.note.value,
+            pkgDays: Number(f.pkgDays.value) || 0, dosage: f.dosage.value,
+            ...(f.tracking ? { tracking: f.tracking.value } : {}),
+            ...(f.dueDate && f.dueDate.value ? { dueDate: f.dueDate.value } : {}),
           });
           el.remove(); toast('저장했어요'); load();
         } catch (err) { toast(err.message, true); }
       };
       el.querySelector('#print').onclick = () => printRx(o);
+      bindDose(el, f);
+      const cf = el.querySelector('#cf');
+      cf.onsubmit = async (e) => {
+        e.preventDefault();
+        try { await api('POST', '/api/herb/contact', { patient: o.patient, phone: cf.phone.value, consent: cf.consent.checked }); toast('연락처 저장'); load(); }
+        catch (err) { toast(err.message, true); }
+      };
+      const rs = el.querySelector('#resend');
+      if (rs) rs.onclick = async () => {
+        try { const r = await api('POST', `/api/herb/orders/${id}`, { resend: true }); toast(r.msg.ok ? '알림톡 보냄' : '안 보냄: ' + r.msg.error, !r.msg.ok); el.remove(); load(); }
+        catch (err) { toast(err.message, true); }
+      };
       const del = el.querySelector('#del');
       if (del) del.onclick = async () => {
         if (!confirm(`${o.patient}님 카드를 삭제할까요?`)) return;
@@ -691,11 +1165,16 @@
 
   // ---------- 이벤트 ----------
   document.addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-hin],[data-hset],[data-hmin]');
+    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-follow],[data-track],[data-pcontact],[data-again],[data-photo],[data-hin],[data-hset],[data-hmin]');
     if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) { tab = t.dataset.tab; render(); return; }
     if (t.dataset.me) { localStorage.setItem(LS.me, t.dataset.me); render(); openPending(); return; }
+    if (t.dataset.photo) return openPhoto(t.dataset.photo);
+    if (t.dataset.pcontact) return openContact(t.dataset.pcontact);
+    if (t.dataset.again) { tab = 'board'; render(); openNew(); const f = document.querySelector('#nf'); f.patient.value = t.dataset.again; f.round.value = 1; f.patient.dispatchEvent(new Event('input')); f.patient.dispatchEvent(new Event('change')); return; }
+    if (t.dataset.track) { document.querySelectorAll('.sheet').forEach((x) => x.remove()); return openTrack(t.dataset.track); }
+    if (t.dataset.follow) return follow(t.dataset.follow, t.dataset.p);
     if (t.dataset.move) return move(t.dataset.move, t.dataset.to);
     if (t.dataset.open) return openDetail(t.dataset.open);
     const hid = t.dataset.hin || t.dataset.hset || t.dataset.hmin;
@@ -723,6 +1202,21 @@
       case 'whoami': localStorage.removeItem(LS.me); render(); break;
       case 'new': openNew(); break;
       case 'togglerc': showRecipes = !showRecipes; render(); break;
+      case 'pushon': pushOn(); break;
+      case 'pushoff': { const sub = await mySub(); if (sub) { await api('POST', '/api/herb/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); } toast('알림을 껐어요'); await load(); pushStatus(); break; }
+      case 'pushtest': { const sub = await mySub(); try { await api('POST', '/api/herb/push/test', { endpoint: sub.endpoint }); toast('보냈어요. 잠시 후 알림이 와요'); } catch (e) { toast(e.message, true); } break; }
+      case 'install': if (installEvt) { installEvt.prompt(); installEvt = null; } break;
+      case 'evcsv': {
+        const ev = patientList().filter((x) => x.done && x.c.phone && x.c.adConsent);
+        const rows = [['이름', '휴대폰', '마지막 처방', '마지막 발송일'], ...ev.map((x) => [x.name, x.c.phone, x.last.formula || '', (x.last.sentAt || '').slice(0, 10)])];
+        const csv = '\ufeff' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `이벤트대상_${quarter().replace(/\s/g, '')}.csv`; a.click();
+        break;
+      }
+      case 'batch': openBatch(); break;
+      case 'newphoto': openNew(); document.querySelector('#photo')?.click(); break;
+      case 'depart': openDepart(); break;
       case 'togglesent': showSent = !showSent; render(); break;
       case 'copy':
         try { await navigator.clipboard.writeText(summaryText()); toast('복사했어요. 단톡방에 붙여넣으세요'); }
@@ -755,6 +1249,11 @@
   // 다른 직원이 바꾼 내용을 자주 반영
   setInterval(() => { if (!document.hidden && !document.querySelector('.sheet') && localStorage.getItem(LS.token)) load(); }, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && localStorage.getItem(LS.token)) load(); });
+
+  // 앱으로 설치 (안드로이드 크롬: 설치 버튼 / 아이폰 사파리: 공유 → 홈 화면에 추가)
+  let installEvt = null;
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (tab === 'settings') render(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
   render();
   if (localStorage.getItem(LS.token)) load();

@@ -92,6 +92,46 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
     }).catch((e) => console.error('푸시 오류:', e.message));
   }
   const who = (o) => `${maskName(o.patient)} ${o.round ? o.round + (o.total ? '/' + o.total : '회차') : ''}`.trim();   // 광고성(이벤트) 정보 수신 동의 { at, by } — 알림톡 동의와 별개
+  db.herbs = db.herbs || [];       // 약재(원재료) 재고: {id,name,unit,qty,proper,price,use}
+  db.recipes = db.recipes || [];   // 처방 구성: {id,name,items:[{herb,dose}]}  dose = 1첩당 g
+  db.herbLog = db.herbLog || [];
+  const num = (v) => {
+    if (typeof v === 'number') return v;
+    const n = Number(String(v ?? '').replace(/[,\s]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  };
+  const r1 = (n) => Math.round(n * 100) / 100;
+  function herbChange(h, delta, by, reason) {
+    h.qty = r1((h.qty || 0) + delta); h.updatedAt = now(); h.by = by;
+    db.herbLog.push({ at: now(), by, id: h.id, name: h.name, delta: r1(delta), after: h.qty, reason });
+    if (db.herbLog.length > 5000) db.herbLog = db.herbLog.slice(-5000);
+  }
+  const findRecipe = (name) => {
+    const n = (name || '').replace(/\s/g, '');
+    return n ? db.recipes.find((r) => r.name.replace(/\s/g, '') === n) : null;
+  };
+  // 카드별 처방 상세 (차트 처방 화면과 같은 항목)
+  const cleanItems = (v) => (Array.isArray(v) ? v.map((i) => ({ herb: str(i && i.herb, 40), dose: num(i && i.dose) })).filter((i) => i.herb && i.dose > 0).slice(0, 60) : null);
+  function applyRx(o, b) {
+    const it = cleanItems(b.items); if (it) o.items = it;
+    const i = (k, max) => { if (b[k] !== undefined) o[k] = int(b[k], 1, max); };
+    i('packsPerDay', 20); i('days', 365); i('packs', 2000); i('cc', 1000);
+    if (typeof b.diag === 'string') o.diag = str(b.diag, 40);
+  }
+  // 조제완료 때 처방 구성 × 첩수 만큼 약재 차감
+  function deductHerbs(o, by) {
+    // 카드에 입력된 실제 구성(가미 포함)을 우선, 없으면 처방 목록의 기본 구성
+    const rc = o.items && o.items.length ? { name: o.formula || '개별처방', items: o.items } : findRecipe(o.formula);
+    if (!rc || !o.cheop) return '';
+    const miss = [];
+    for (const it of rc.items) {
+      const h = db.herbs.find((x) => x.name === it.herb);
+      if (!h) { miss.push(it.herb); continue; }
+      herbChange(h, -it.dose * o.cheop, by, `${o.patient} ${o.round || ''}회차 ${rc.name} ${o.cheop}첩`);
+    }
+    o.herbsDeducted = { recipe: rc.name, cheop: o.cheop, at: now() };
+    return ` [약재 차감: ${rc.name} ${o.cheop}첩${miss.length ? ', 미등록 약재 ' + miss.join('·') : ''}]`;
+  }
   for (const s of db.stock) { s.cat = s.cat || '탕약'; s.min = Number(s.min) || 0; }
   for (const [name, unit, qty] of DEFAULT_PACK) {
     if (!db.stock.some((x) => x.name === name)) db.stock.push({ id: rid(), name, qty, unit, cat: '포장재', min: 0, updatedAt: null, by: '' });
@@ -366,9 +406,67 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (ready.length) save();
   }
 
+  // ---- 하루 업무 보고 (텔레그램) ----
+  // 텔레그램은 외부 서비스라 환자 이름은 가려서(김○수) 보냄. REPORT_HOUR(기본 19시, 한국시간)에 하루 한 번.
+  const REPORT_HOUR = Number(process.env.REPORT_HOUR || 19);
+  function dayReport(day = kstDate()) {
+    const ev = [];
+    for (const o of db.orders) for (const h of o.history || []) if (kstDate(h.at) === day) ev.push({ o, h });
+    const to = (st, from) => ev.filter((e) => e.h.to === st && e.h.from !== e.h.to && (!from || e.h.from === from));
+    const nm = (o) => `${maskName(o.patient)} ${o.round ? o.round + (o.total ? '/' + o.total : '회차') : ''}`.trim();
+    const made = to('done', 'compounding'), sent = to('sent'), born = ev.filter((e) => e.h.from === null);
+    const autoNext = born.filter((e) => /자동 생성/.test(e.h.note || '')), news = born.filter((e) => !/자동 생성/.test(e.h.note || ''));
+    const rx = to('rx_ready', 'need_rx'), recall = to('recall'), hold = to('hold');
+    const byStaff = {};
+    for (const e of ev) if (e.h.by && e.h.by !== '자동') byStaff[e.h.by] = (byStaff[e.h.by] || 0) + 1;
+    const madeBy = {};
+    for (const e of made) { const k = e.o.assignee || e.h.by; madeBy[k] = (madeBy[k] || 0) + 1; }
+    const list = (arr, f) => arr.slice(0, 15).map((e) => '  · ' + f(e)).join('\n') + (arr.length > 15 ? `\n  외 ${arr.length - 15}건` : '');
+    const herbUse = {};
+    for (const l of db.herbLog || []) if (kstDate(l.at) === day && l.delta < 0 && /회차/.test(l.reason)) herbUse[l.name] = (herbUse[l.name] || 0) + -l.delta;
+    const topUse = Object.entries(herbUse).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const lowHerbs = (db.herbs || []).filter((h) => h.use !== false && h.proper > 0 && h.qty < h.proper);
+    const lowStock = db.stock.filter((x) => (x.min > 0 ? x.qty <= x.min : x.qty <= 0));
+    const cnt = (st) => db.orders.filter((o) => o.status === st).length;
+    const noTrack = db.orders.filter((o) => o.delivery === '택배' && !o.tracking && ['compounding', 'done'].includes(o.status)).length;
+    const due = followups(day).filter((x) => x.due).length;
+    const [y, m, d] = day.split('-');
+    const L = [
+      `📋 한약 업무 보고 ${Number(m)}/${Number(d)} (${'일월화수목금토'[new Date(day + 'T00:00:00+09:00').getDay()]})`,
+      '',
+      `🧪 조제완료 ${made.length}건${Object.keys(madeBy).length ? ' (' + Object.entries(madeBy).map(([k, v]) => `${k} ${v}`).join(', ') + ')' : ''}`,
+      made.length ? list(made, (e) => `${nm(e.o)} ${e.o.formula || ''}${e.o.cheop ? ' ' + e.o.cheop + '첩' : ''}`) : '',
+      `📦 발송·수령 ${sent.length}건`,
+      sent.length ? list(sent, (e) => `${nm(e.o)} ${e.o.delivery}${e.o.tracking ? ' 송장 …' + e.o.tracking.slice(-4) : ''} (${e.h.by})`) : '',
+      `🆕 새 카드 ${news.length}건${autoNext.length ? ` (+ 다음 회차 자동 ${autoNext.length}건)` : ''} · 처방전 받음 ${rx.length}건`,
+      recall.length || hold.length ? `⚠ 회수 ${recall.length}건 · 보류 ${hold.length}건${recall.length ? '\n' + list(recall, (e) => `${nm(e.o)} ${e.h.note || ''}`) : ''}` : '',
+      '',
+      `👥 직원별 처리 건수: ${Object.entries(byStaff).map(([k, v]) => `${k} ${v}`).join(', ') || '없음'}`,
+      topUse.length ? `🌿 오늘 많이 쓴 약재: ${topUse.map(([k, v]) => `${k} ${Math.round(v)}g`).join(', ')}` : '',
+      lowHerbs.length ? `🌿 적정재고 미달 ${lowHerbs.length}종: ${lowHerbs.slice(0, 8).map((h) => h.name).join(', ')}${lowHerbs.length > 8 ? ' 외' : ''}` : '',
+      lowStock.length ? `📦 부족(주문·제작): ${lowStock.map((x) => `${x.name} ${x.qty}${x.unit}`).join(', ')}` : '',
+      '',
+      '➡ 내일 할 일',
+      `  처방전 필요 ${cnt('need_rx')} · 조제 대기 ${cnt('rx_ready')} · 조제중 ${cnt('compounding')} · 보관(발송 대기) ${cnt('done')}`,
+      noTrack ? `  로젠 접수 대기 ${noTrack}건` : '',
+      due ? `  15일 안부 확인 ${due}명` : '',
+      publicUrl ? `\n${publicUrl}/herb` : '',
+    ];
+    return L.filter((x, i) => x !== '' || (L[i - 1] !== '' && i > 0)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  async function sendDayReport(force = false) {
+    const today = kstDate();
+    if (!notify) return { ok: false, error: '텔레그램 미설정 (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)' };
+    if (!force && db.lastDayReport === today) return { ok: true, skipped: true };
+    const ok = await notify(dayReport(today));
+    if (ok && !force) { db.lastDayReport = today; save(); }
+    return ok ? { ok: true } : { ok: false, error: '텔레그램 전송 실패' };
+  }
+
   async function digest() {
     if (sending) return;
     const today = kstDate(), hour = kstHour();
+    if (hour >= REPORT_HOUR && hour < 23 && db.lastDayReport !== today) await sendDayReport().catch((e) => console.error('업무 보고 오류:', e.message));
     if (hour < 9 || hour >= 20) return;
     roundReminders(today);
     cleanupPhotos();
@@ -422,7 +520,7 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (req.method === 'GET' && p === '/api/herb/state') {
       const contacts = Object.create(null);
       for (const o of db.orders) contacts[o.patient] = contactOf(o.patient);
-      return send(res, 200, { contacts, alimtalk: alimtalk.enabled('shipped'), kakaoPhoto: alimtalk.enabled('photo'), kakaoWelcome: alimtalk.enabled('welcome'), kakaoFollow: alimtalk.enabled('followup'), photoRead: photoRead.enabled(), pushDevices: db.pushSubs.map((x) => x.staff), trackUrl: TRACK_URL, orders: db.orders, stock: db.stock, stockLog: db.stockLog.slice(-60).reverse(), staff: db.staff, dosageByFormula: db.dosageByFormula, dosageDefault: DOSAGE_DEFAULT, statuses: STATUSES, next: NEXT, pkgPresets: PKG_PRESETS, cycle: CYCLE, prepDays: PREP_DAYS, followups: followups(), today: kstDate(), cycle: CYCLE, clinicName });
+      return send(res, 200, { contacts, alimtalk: alimtalk.enabled('shipped'), kakaoPhoto: alimtalk.enabled('photo'), kakaoWelcome: alimtalk.enabled('welcome'), kakaoFollow: alimtalk.enabled('followup'), photoRead: photoRead.enabled(), pushDevices: db.pushSubs.map((x) => x.staff), trackUrl: TRACK_URL, orders: db.orders, stock: db.stock, stockLog: db.stockLog.slice(-60).reverse(), herbs: db.herbs, recipes: db.recipes, herbLog: db.herbLog.slice(-80).reverse(), staff: db.staff, dosageByFormula: db.dosageByFormula, dosageDefault: DOSAGE_DEFAULT, statuses: STATUSES, next: NEXT, pkgPresets: PKG_PRESETS, cycle: CYCLE, prepDays: PREP_DAYS, followups: followups(), today: kstDate(), cycle: CYCLE, clinicName });
     }
 
     if (req.method === 'PUT' && p === '/api/herb/staff') {
@@ -536,6 +634,30 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
       return r === 'ok' ? send(res, 200, { ok: true }) : send(res, 502, { error: '보내지 못했어요. 알림을 다시 켜 주세요.' });
     }
 
+    // 하루 업무 보고: 미리보기 / 지금 보내기
+    if (p === '/api/herb/report' && req.method === 'GET') return send(res, 200, { text: dayReport(), telegram: !!notify, hour: REPORT_HOUR });
+    if (p === '/api/herb/report' && req.method === 'POST') {
+      if (needActor()) return;
+      const r = await sendDayReport(true);
+      return r.ok ? send(res, 200, { ok: true }) : send(res, 400, { error: r.error });
+    }
+
+    // 약재 재고 표 스크린샷 읽기 (여러 장이면 화면에서 한 장씩 보냄)
+    if (req.method === 'POST' && p === '/api/herb/scan-herbs') {
+      if (needActor()) return;
+      if (limited(ip, 'herbscanherbs', 80, 3600 * 1000)) return send(res, 429, { error: '사진 읽기가 너무 많아요. 잠시 후 다시 해주세요.' });
+      const b = await readBody(req, 8_000_000);
+      const img = typeof b.image === 'string' ? b.image.replace(/^data:image\/\w+;base64,/, '') : '';
+      if (!img) return send(res, 400, { error: '사진이 없어요.' });
+      const r = await photoRead.readHerbs(img);
+      if (!r.ok) return send(res, 422, { error: r.error });
+      const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+      const rows = (Array.isArray(r.data.rows) ? r.data.rows : []).map((x) => ({
+        name: str(x.name, 40).replace(/\s/g, ''), unit: str(x.unit, 10), qty: n(x.qty), proper: n(x.proper), price: n(x.price),
+      })).filter((x) => /^[가-힣A-Za-z()0-9]{1,20}$/.test(x.name)).slice(0, 400);
+      return send(res, 200, { rows });
+    }
+
     // 사진에서 카드 정보 읽기 (사진은 저장하지 않음)
     if (req.method === 'POST' && p === '/api/herb/scan') {
       if (needActor()) return;
@@ -555,6 +677,9 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
         formula: str(d.formula, 60), round: int(d.round, 1, 99), total: int(d.total, 1, 99),
         phone: /^01\d{8,9}$/.test(ph) ? ph : '', chartNo: str(d.chartNo, 12).replace(/[^0-9]/g, ''),
         delivery: ['택배', '직수', '내원'].includes(d.delivery) ? d.delivery : '', memo: str(d.memo, 200),
+        items: cleanItems((Array.isArray(d.items) ? d.items : []).map((i) => ({ herb: String((i && i.herb) || '').replace(/\(.*?\)/g, '').trim(), dose: i && i.dose }))) || [],
+        cheop: int(d.cheop, 1, 200), packsPerDay: int(d.packsPerDay, 1, 20), days: int(d.days, 1, 365), packs: int(d.packs, 1, 2000), cc: int(d.cc, 1, 1000),
+        dosage: str(d.dosage, 200),
       });
     }
 
@@ -586,7 +711,7 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
         return send(res, 409, { error: `${patient}님 ${round}회차 카드가 이미 있어요 (${STATUSES[dup.status]}). 중복 조제 위험!`, dupId: dup.id });
       }
       const o = {
-        id: rid(), patient, formula: str(b.formula, 60), round, total,
+        id: rid(), patient, formula: str(b.formula, 60), round, total, cheop: int(b.cheop, 1, 200),
         delivery: ['택배', '직수', '내원'].includes(b.delivery) ? b.delivery : '택배',
         kind: ['자보', '비급여', '기타'].includes(b.kind) ? b.kind : '비급여',
         note: str(b.note, 300), assignee: '', location: '', sentAt: null,
@@ -601,6 +726,7 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
       const ad = b.adConsent === true ? true : undefined;
       if (ph && /^01\d{8,9}$/.test(ph)) setContact(patient, ph, b.consent === true ? true : undefined, by, ad);
       else if (db.phones[patient]) setContact(patient, undefined, b.consent === true ? true : undefined, by, ad);
+      applyRx(o, b);
       db.orders.push(o); rememberDosage(o); save();
       if (status === 'rx_ready') pushAll('🌿 조제할 약', `${who(o)} ${o.formula || ''} — 새 카드`, by, 'rx-' + o.id);
       const welcome = firstOfPatient && b.welcome !== false ? await notifyWelcome(o, by) : null;
@@ -649,13 +775,15 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
         }
         if (to === 'sent') o.sentAt = now();
         const used = (to === 'done' || to === 'sent') ? applyUse(o, b.use, by, to === 'done' ? '조제' : '발송') : [];
+        const herbTxt = (to === 'done' && o.status === 'compounding' && b.deductHerbs !== false && !o.herbsDeducted) ? deductHerbs(o, by) : '';
         const usedTxt = used.length ? ' [사용: ' + used.map((u) => `${u.name} ${u.qty}`).join(', ') + ']' : '';
-        log(o, by, to, str(b.note, 200) + usedTxt);
+        log(o, by, to, str(b.note, 200) + usedTxt + herbTxt);
         // 이번 회차를 보내면 다음 회차 카드를 '처방전 필요'로 자동 생성 (환자마다 매번 새로 만들 필요 없음)
         let nextCard = null;
         if (to === 'sent' && o.round && o.total && o.round < o.total && !dupOf(o.patient, o.round + 1)) {
           nextCard = {
-            id: rid(), patient: o.patient, formula: o.formula, round: o.round + 1, total: o.total,
+            id: rid(), patient: o.patient, formula: o.formula, round: o.round + 1, total: o.total, cheop: o.cheop,
+            items: o.items, packsPerDay: o.packsPerDay, days: o.days, packs: o.packs, cc: o.cc, diag: o.diag,
             delivery: o.delivery, kind: o.kind, note: '', assignee: '', location: '', sentAt: null,
             status: 'need_rx', createdAt: now(), createdBy: by, updatedAt: now(), version: 1,
             dueDate: addDays(kstDate(o.sentAt), CYCLE - PREP_DAYS), // 다음 회차 조제 알림일 (약 떨어지기 5일 전)
@@ -684,6 +812,10 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
           o.round = r; changes.push('회차');
         }
         if (b.total !== undefined && int(b.total, 1, 99) !== o.total) { o.total = int(b.total, 1, 99); changes.push('총회차'); }
+        if (b.cheop !== undefined && int(b.cheop, 1, 200) !== o.cheop) { o.cheop = int(b.cheop, 1, 200); changes.push('첩수'); }
+        const before = JSON.stringify([o.items, o.packsPerDay, o.days, o.packs, o.cc, o.dosage, o.diag]);
+        applyRx(o, b);
+        if (JSON.stringify([o.items, o.packsPerDay, o.days, o.packs, o.cc, o.dosage, o.diag]) !== before) changes.push('처방 상세');
         if (['택배', '직수', '내원'].includes(b.delivery) && b.delivery !== o.delivery) { o.delivery = b.delivery; changes.push('수령방법'); }
         if (['자보', '비급여', '기타'].includes(b.kind) && b.kind !== o.kind) { o.kind = b.kind; changes.push('구분'); }
         if (typeof b.note === 'string' && str(b.note, 300) !== o.note) { o.note = str(b.note, 300); changes.push('메모'); }
@@ -796,6 +928,56 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
         return send(res, 200, s);
       }
       if (req.method === 'DELETE') { db.stock = db.stock.filter((x) => x.id !== s.id); save(); return send(res, 200, { ok: true }); }
+    }
+
+    // ---- 약재 재고 / 처방 구성 (엑셀 가져오기) ----
+    if (req.method === 'POST' && p === '/api/herb/herbs/import') {
+      if (needActor()) return;
+      const b = await readBody(req, 3_000_000);
+      if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 2000) return send(res, 400, { error: '가져올 줄이 없어요.' });
+      let added = 0, updated = 0;
+      for (const r of b.rows) {
+        const name = str(r.name, 40);
+        if (!name) continue;
+        let h = db.herbs.find((x) => x.name === name);
+        if (!h) { h = { id: rid(), name, unit: 'g', qty: 0, proper: 0, price: null, use: true, updatedAt: now(), by }; db.herbs.push(h); added++; } else updated++;
+        if (str(r.unit, 10)) h.unit = str(r.unit, 10);
+        if (num(r.proper) != null) h.proper = num(r.proper);
+        if (num(r.price) != null) h.price = num(r.price);
+        if (typeof r.use === 'boolean') h.use = r.use;
+        if (b.syncQty !== false && num(r.qty) != null && num(r.qty) !== h.qty) herbChange(h, num(r.qty) - (h.qty || 0), by, '엑셀 가져오기(재고 맞춤)');
+        h.updatedAt = now(); h.by = by;
+      }
+      save();
+      return send(res, 200, { added, updated, total: db.herbs.length });
+    }
+    if (req.method === 'POST' && p === '/api/herb/recipes/import') {
+      if (needActor()) return;
+      const b = await readBody(req, 3_000_000);
+      if (!Array.isArray(b.recipes) || !b.recipes.length || b.recipes.length > 2000) return send(res, 400, { error: '가져올 처방이 없어요.' });
+      let added = 0, updated = 0;
+      for (const r of b.recipes) {
+        const name = str(r.name, 60);
+        const items = cleanItems(r.items) || [];
+        const cat = str(r.cat, 20), memo = str(r.memo, 200);
+        if (!name || !items.length) continue;
+        const ex = findRecipe(name);
+        if (ex) { ex.items = items; if (cat) ex.cat = cat; if (memo) ex.memo = memo; ex.updatedAt = now(); updated++; } else { db.recipes.push({ id: rid(), name, items, cat, memo, updatedAt: now() }); added++; }
+      }
+      save();
+      return send(res, 200, { added, updated, total: db.recipes.length });
+    }
+    const hm = p.match(/^\/api\/herb\/herbs\/([a-f0-9]+)$/);
+    if (hm && req.method === 'PATCH') {
+      if (needActor()) return;
+      const h = db.herbs.find((x) => x.id === hm[1]);
+      if (!h) return send(res, 404, { error: 'not found' });
+      const b = await readBody(req);
+      if (b.proper !== undefined) { const v = num(b.proper); if (v == null || v < 0) return send(res, 400, { error: '적정재고가 올바르지 않아요.' }); h.proper = v; }
+      if (b.delta !== undefined) { const d = num(b.delta); if (!d) return send(res, 400, { error: '수량이 올바르지 않아요.' }); herbChange(h, d, by, str(b.reason, 60) || (d > 0 ? '입고' : '사용')); }
+      else if (b.qty !== undefined) { const q = num(b.qty); if (q == null) return send(res, 400, { error: '수량이 올바르지 않아요.' }); herbChange(h, q - (h.qty || 0), by, '실사(직접 셈)'); }
+      h.updatedAt = now(); h.by = by; save();
+      return send(res, 200, h);
     }
 
     // 엑셀/구글시트로 옮길 수 있는 CSV

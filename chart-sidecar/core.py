@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 
-from summarize import CATS, join
+from summarize import ALL, join
 
 
 class Manager:
@@ -116,7 +116,7 @@ class Manager:
     def edit_section(self, sid, key, value):
         with self.lock:
             s = self._get(sid)
-            if s and key in CATS:
+            if s and key in ALL:
                 s["sections"][key] = value
                 if key not in s["edited_keys"]:
                     s["edited_keys"].append(key)  # 직접 고친 항목은 자동 갱신이 덮어쓰지 않아요

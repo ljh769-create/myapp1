@@ -15,6 +15,7 @@ button{border:1px solid #b9c3bf;background:#fff;border-radius:6px;padding:6px 10
 button.main{background:#2e7d5b;color:#fff;border-color:#2e7d5b;font-size:15px;padding:8px 18px}
 details{margin-top:8px;font-size:13px;color:#555}details pre{white-space:pre-wrap;margin:6px 0 0}
 .sec{margin-bottom:8px}.sec .h{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:bold;color:#2e7d5b;margin-bottom:3px}.sec .h button{font-size:12px;padding:2px 8px}.sec.mine .h:after{content:'직접 고침';font-weight:normal;color:#888;font-size:11px}
+.grp{margin-top:10px;border-top:1px solid #e3e8e6;padding-top:8px}.gh{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}.gh small{font-weight:normal;color:#777}.gh button.main{font-size:13px;padding:5px 12px}
 .wait{color:#888;font-size:14px;padding:6px 0}
 .empty{color:#888;text-align:center;padding:40px}
 </style></head><body>
@@ -22,6 +23,7 @@ details{margin-top:8px;font-size:13px;color:#555}details pre{white-space:pre-wra
 <div id="list"></div>
 <script>
 const CATS=['주소증','현병력','치료','한약·처방','설명·주의사항','다음 내원'];
+const PROG='경과기록';
 const $=s=>document.querySelector(s);
 const post=(op,id,value,key)=>fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,id,value,key})});
 const fmt=t=>new Date(t*1000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
@@ -43,27 +45,31 @@ async function load(){
       <span style="flex:1"></span>
       ${i<d.length-1?'<button data-op="merge">앞 카드와 합치기</button>':''}
       <button data-op="resummarize">다시 요약</button><button data-op="delete">삭제</button></div>
-      <div class="secs"></div>
-      <div class="row" style="margin-top:8px"><button class="main" data-op="copy">📋 전체 복사</button></div>
+      <div class="grp"><div class="gh"><b>🩺 경과기록 <small>(프로그레스용·의료용)</small></b><button class="main" data-op="copyp">📋 복사</button></div><div class="pbox"></div></div>
+      <div class="grp"><div class="gh"><b>📝 참고사항 <small>(풀버전)</small></b><button class="main" data-op="copyf">📋 전체 복사</button></div><div class="secs"></div></div>
       <details><summary>전사 원문 보기</summary><pre></pre></details>`;
     c.querySelector('pre').textContent=s.text;
-    const box=c.querySelector('.secs'), sec=s.sections||{};
-    const shown=CATS.filter(k=>sec[k]);
-    if(!shown.length) box.innerHTML='<div class="wait">'+(s.text?'정리하는 중...':'')+'</div>';
-    shown.forEach(k=>{
-      const w=document.createElement('div');
-      w.className='sec'+((s.edited_keys||[]).includes(k)?' mine':'');
-      w.innerHTML='<div class="h"><span>'+k+'</span><button>복사</button></div><textarea></textarea>';
-      const t=w.querySelector('textarea'); t.value=sec[k]; t.rows=Math.max(2,sec[k].split('\n').length);
-      t.onchange=()=>post('section',s.id,t.value,k);
-      w.querySelector('button').onclick=e=>{navigator.clipboard.writeText(k+'\n'+t.value);e.target.textContent='✔'};
-      box.appendChild(w);
-    });
-    const ta={get value(){return Array.from(box.querySelectorAll('.sec')).map(w=>w.querySelector('.h span').textContent+'\n'+w.querySelector('textarea').value).join('\n\n')}};
+    const sec=s.sections||{}, mine=k=>(s.edited_keys||[]).includes(k);
+    function mk(host,keys,withTitle){
+      const items=keys.filter(k=>sec[k]);
+      if(!items.length){host.innerHTML='<div class="wait">'+(s.text?'정리하는 중...':'')+'</div>';return}
+      items.forEach(k=>{
+        const w=document.createElement('div'); w.className='sec'+(mine(k)?' mine':'');
+        w.innerHTML='<div class="h"><span>'+(withTitle?k:'')+'</span>'+(withTitle?'<button>복사</button>':'')+'</div><textarea></textarea>';
+        const t=w.querySelector('textarea'); t.value=sec[k]; t.rows=Math.max(2,sec[k].split('\n').length);
+        t.onchange=()=>post('section',s.id,t.value,k);
+        const bt=w.querySelector('button'); if(bt) bt.onclick=e=>{navigator.clipboard.writeText(k+'\n'+t.value);e.target.textContent='✔'};
+        host.appendChild(w);
+      });
+    }
+    mk(c.querySelector('.pbox'),[PROG],false);
+    const box=c.querySelector('.secs'); mk(box,CATS,true);
+    const joined=host=>Array.from(host.querySelectorAll('.sec')).map(w=>{const h=w.querySelector('.h span').textContent;return (h?h+'\n':'')+w.querySelector('textarea').value}).join('\n\n');
+    const ta={get value(){return joined(box)}};
     c.querySelector('input').onchange=e=>post('patient',s.id,e.target.value);
     c.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
       const op=b.dataset.op;
-      if(op==='copy'){await navigator.clipboard.writeText(ta.value);await post('copied',s.id);b.textContent='✔ 복사됨';}
+      if(op==='copyp'||op==='copyf'){await navigator.clipboard.writeText(op==='copyp'?joined(c.querySelector('.pbox')):joined(box));await post('copied',s.id);b.textContent='✔ 복사됨';}
       else if(op==='delete'){if(confirm('이 카드를 삭제할까요?')) await post('delete',s.id);}
       else await post(op,s.id);
       last='';load();

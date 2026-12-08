@@ -79,11 +79,13 @@ def test_http():
     srv.shutdown()
 
 def test_parse():
-    from summarize import parse, join, CATS
+    from summarize import parse, join, ALL
     raw = 'xx {"주소증": "우측 무릎 통증 호소함.", "치료": ["침", "뜸"], "기타": "무시"} yy'
     d = parse(raw)
-    assert list(d) == CATS and d["치료"] == "침\n뜸" and d["현병력"] == ""
+    assert list(d) == ALL and d["치료"] == "침\n뜸" and d["현병력"] == ""
     assert join(d).startswith("주소증\n우측") and "현병력" not in join(d)
+    d2 = parse('{"경과기록": "우측 슬관절 통증 호소함."}')
+    assert d2["경과기록"].startswith("우측 슬관절") and "경과기록" not in join(d2)  # 풀버전 복사에는 섞이지 않음
     assert parse("json 아님") == {}
 
 

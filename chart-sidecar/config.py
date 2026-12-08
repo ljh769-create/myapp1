@@ -7,8 +7,8 @@ PORT = int(E("CHART_PORT", "8765"))
 
 # 환자 구분: 이 시간(초) 이상 말이 없으면 한 환자 상담이 끝난 것으로 봅니다.
 SESSION_GAP_SEC = float(E("CHART_SESSION_GAP_SEC", "90"))
-# 상담 중 요약을 갱신하는 간격(초). 상담이 끝나면 최종 요약을 한 번 더 만듭니다.
-SUMMARY_EVERY_SEC = float(E("CHART_SUMMARY_EVERY_SEC", "120"))
+# 상담 중 항목별 정리를 갱신하는 간격(초). GPU가 느리면 늘리세요. 상담이 끝나면 최종 요약을 한 번 더 만듭니다.
+SUMMARY_EVERY_SEC = float(E("CHART_SUMMARY_EVERY_SEC", "30"))
 # 저장된 텍스트 보관 일수. 음성 원본은 저장하지 않습니다.
 RETAIN_DAYS = int(E("CHART_RETAIN_DAYS", "7"))
 

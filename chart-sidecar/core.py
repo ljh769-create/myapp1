@@ -5,6 +5,8 @@ import threading
 import time
 import uuid
 
+from summarize import CATS, join
+
 
 class Manager:
     def __init__(self, data_dir, gap_sec, summary_every_sec, retain_days, clock=time.time):
@@ -35,8 +37,8 @@ class Manager:
 
     def _new(self, ts):
         s = {"id": uuid.uuid4().hex[:8], "started": ts, "last_speech": ts, "status": "active",
-             "patient": "", "text": "", "summary": "", "summary_at": 0.0, "summary_len": 0,
-             "edited": False, "copied_at": None}
+             "patient": "", "text": "", "sections": {}, "summary": "", "summary_at": 0.0,
+             "summary_len": 0, "edited_keys": [], "copied_at": None}
         self.sessions.append(s)
         return s
 
@@ -84,7 +86,7 @@ class Manager:
         with self.lock:
             now = self.clock()
             for s in self.sessions:
-                if s["edited"] or not s["text"]:
+                if not s["text"]:
                     continue
                 if s["status"] != "active" and s["summary_len"] != len(s["text"]):
                     return dict(s)
@@ -93,11 +95,15 @@ class Manager:
                     return dict(s)
             return None
 
-    def set_summary(self, sid, summary, text_len):
+    def set_summary(self, sid, sections, text_len):
+        """항목별 요약을 반영해요. 직접 고친 항목은 덮어쓰지 않아요."""
         with self.lock:
             s = self._get(sid)
-            if s and not s["edited"]:
-                s["summary"] = summary
+            if s:
+                for k, v in sections.items():
+                    if k not in s["edited_keys"]:
+                        s["sections"][k] = v
+                s["summary"] = join(s["sections"])
                 s["summary_at"] = self.clock()
                 s["summary_len"] = text_len
                 self._save()
@@ -107,12 +113,14 @@ class Manager:
         with self.lock:
             return [dict(s) for s in reversed(self.sessions)]
 
-    def edit_summary(self, sid, summary):
+    def edit_section(self, sid, key, value):
         with self.lock:
             s = self._get(sid)
-            if s:
-                s["summary"] = summary
-                s["edited"] = True  # 직접 고친 요약은 자동 갱신이 덮어쓰지 않아요
+            if s and key in CATS:
+                s["sections"][key] = value
+                if key not in s["edited_keys"]:
+                    s["edited_keys"].append(key)  # 직접 고친 항목은 자동 갱신이 덮어쓰지 않아요
+                s["summary"] = join(s["sections"])
                 self._save()
 
     def set_patient(self, sid, name):
@@ -133,7 +141,7 @@ class Manager:
         with self.lock:
             s = self._get(sid)
             if s:
-                s["edited"] = False
+                s["edited_keys"] = []
                 s["summary_len"] = -1
                 self._save()
 
@@ -147,7 +155,7 @@ class Manager:
             prev["text"] = (prev["text"] + "\n" + cur["text"]).strip()
             prev["last_speech"] = cur["last_speech"]
             prev["status"] = cur["status"]
-            prev["edited"] = False
+            prev["edited_keys"] = []
             prev["summary_len"] = -1
             prev["copied_at"] = None
             del self.sessions[i]

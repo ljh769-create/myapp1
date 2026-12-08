@@ -38,8 +38,8 @@ def make_server(mgr, port):
             except ValueError:
                 return self._send(400, b"bad json", "text/plain")
             op, sid = d.get("op"), d.get("id")
-            if op == "summary":
-                mgr.edit_summary(sid, str(d.get("value", "")))
+            if op == "section":
+                mgr.edit_section(sid, str(d.get("key", "")), str(d.get("value", "")))
             elif op == "patient":
                 mgr.set_patient(sid, str(d.get("value", "")))
             elif op == "copied":

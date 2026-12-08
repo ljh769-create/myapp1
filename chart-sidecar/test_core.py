@@ -24,14 +24,14 @@ def test_tick_closes_and_final_summary():
     m.add_text("허리가 아파요", 1000)
     c.t = 1100; m.tick()
     j = m.next_to_summarize(); assert j and j["status"] == "done"
-    m.set_summary(j["id"], "요약", len(j["text"]))
+    m.set_summary(j["id"], {"주소증": "요약"}, len(j["text"]))
     assert m.next_to_summarize() is None
 
 def test_live_summary_interval():
     m, c = mk()
     m.add_text("a", 1000); c.t = 1010
     assert m.next_to_summarize() is not None       # 처음 요약은 summary_at=0 이라 바로
-    j = m.next_to_summarize(); m.set_summary(j["id"], "x", len(j["text"]))
+    j = m.next_to_summarize(); m.set_summary(j["id"], {"주소증": "x"}, len(j["text"]))
     m.add_text("b", 1020); c.t = 1030
     assert m.next_to_summarize() is None            # 간격(120초) 전
     c.t = 1200; m.add_text("c", 1190)
@@ -41,8 +41,14 @@ def test_edit_not_overwritten_and_merge():
     m, c = mk()
     m.add_text("a", 1000); m.add_text("b", 1500)
     a, b = m.list()[1], m.list()[0]
-    m.edit_summary(a["id"], "내가 고침")
-    assert m.next_to_summarize()["id"] == b["id"]  # 직접 고친 카드는 건너뜀
+    m.set_summary(a["id"], {"주소증": "AI가 쓴 것", "치료": "침"}, 1)
+    m.edit_section(a["id"], "주소증", "내가 고침")
+    m.set_summary(a["id"], {"주소증": "AI가 다시 씀", "치료": "침, 뜸"}, 1)
+    s = [x for x in m.list() if x["id"] == a["id"]][0]
+    assert s["sections"]["주소증"] == "내가 고침" and s["sections"]["치료"] == "침, 뜸"  # 고친 항목만 보존
+    assert "내가 고침" in s["summary"] and "침, 뜸" in s["summary"]
+    m.resummarize(a["id"]); m.set_summary(a["id"], {"주소증": "AI"}, 1)
+    assert [x for x in m.list() if x["id"] == a["id"]][0]["sections"]["주소증"] == "AI"
     assert m.merge_with_previous(b["id"]) and len(m.list()) == 1
     assert "a" in m.list()[0]["text"] and "b" in m.list()[0]["text"]
 
@@ -71,3 +77,11 @@ def test_http():
     try: urllib.request.urlopen(bad); assert False
     except urllib.error.HTTPError as e: assert e.code == 403
     srv.shutdown()
+
+def test_parse():
+    from summarize import parse, join, CATS
+    raw = 'xx {"주소증": "우측 무릎 통증 호소함.", "치료": ["침", "뜸"], "기타": "무시"} yy'
+    d = parse(raw)
+    assert list(d) == CATS and d["치료"] == "침\n뜸" and d["현병력"] == ""
+    assert join(d).startswith("주소증\n우측") and "현병력" not in join(d)
+    assert parse("json 아님") == {}

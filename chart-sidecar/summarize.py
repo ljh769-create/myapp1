@@ -1,27 +1,54 @@
-"""로컬 LLM(Ollama)으로 한의원 차트용 요약을 만듭니다. 외부로 전송되지 않아요."""
+"""로컬 LLM(Ollama)으로 상담 내용을 항목별로 분류·요약합니다. 외부로 전송되지 않아요."""
 import json
 import urllib.request
 
-SYSTEM = """너는 한의원 진료 상담 녹취를 차트 기록으로 정리하는 도우미다.
+CATS = ["주소증", "현병력", "치료", "한약·처방", "설명·주의사항", "다음 내원"]
+
+SYSTEM = """너는 한의원 진료 상담 녹취를 차트 항목별로 분류해 정리하는 도우미다.
+반드시 JSON 객체 하나만 출력한다. 키는 정확히 다음 여섯 개이고, 값은 문자열이다.
+"주소증", "현병력", "치료", "한약·처방", "설명·주의사항", "다음 내원"
 규칙:
 - 대화에 나온 내용만 쓴다. 없는 증상, 진단, 수치, 약 이름을 지어내지 않는다.
-- 문장은 차트 문체(음슴체)로 짧게 쓴다. 예: "우측 무릎 통증 호소함."
+- 각 값은 차트 문체(음슴체)로 짧은 줄을 줄바꿈(\\n)으로 나열한다. 예: "우측 무릎 통증 호소함."
+- 한 내용은 가장 알맞은 한 항목에만 넣는다. 해당 내용이 없으면 빈 문자열("")이다.
+- 주소증: 환자가 호소하는 증상과 부위. 현병력: 발병 시기, 원인(사고 등), 경과, 과거력.
+  치료: 오늘 시행했거나 시행할 침, 뜸, 부항, 추나, 물리치료. 한약·처방: 한약과 처방 관련 내용.
+  설명·주의사항: 환자에게 한 설명, 생활 주의, 주의할 점. 다음 내원: 다음 내원 일정과 권고.
 - 전사 오류로 이름이나 용어가 이상하면 추측하지 말고 생략한다. 환자 이름은 쓰지 않는다.
-- 아래 항목 중 내용이 있는 것만 쓴다. 항목 이름 뒤에 줄바꿈하고 내용은 줄마다 한 가지씩 쓴다.
-  주소증 / 현병력 / 치료 / 설명·주의사항 / 다음 내원
 - 인사, 잡담, 결제 같은 진료와 무관한 말은 뺀다.
 - 상담이 아직 진행 중일 수 있으니 지금까지 나온 내용만 정리한다."""
 
 
+def parse(raw):
+    """모델 출력에서 항목 dict 를 뽑아요. JSON 이 깨지면 빈 dict."""
+    try:
+        d = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+    except ValueError:
+        return {}
+    out = {}
+    for k in CATS:
+        v = d.get(k, "")
+        if isinstance(v, list):
+            v = "\n".join(str(x) for x in v)
+        out[k] = str(v or "").strip()
+    return out
+
+
+def join(sections):
+    return "\n\n".join(f"{k}\n{sections[k]}" for k in CATS if sections.get(k))
+
+
 def summarize(text, base_url, model, timeout=300):
-    text = text[-12000:]
     body = json.dumps({
-        "model": model, "stream": False,
-        "options": {"temperature": 0.2},
+        "model": model, "stream": False, "format": "json",
+        "options": {"temperature": 0.1},
         "messages": [{"role": "system", "content": SYSTEM},
-                     {"role": "user", "content": "상담 녹취:\n" + text}],
+                     {"role": "user", "content": "상담 녹취:\n" + text[-12000:]}],
     }).encode()
     req = urllib.request.Request(base_url.rstrip("/") + "/api/chat", body,
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)["message"]["content"].strip()
+        out = parse(json.load(r)["message"]["content"])
+    if not out:
+        raise ValueError("요약 형식 오류")
+    return out

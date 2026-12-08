@@ -22,7 +22,7 @@ def main():
             job = mgr.next_to_summarize()
             if job:
                 try:
-                    out = summarize(job["text"], cfg.OLLAMA_URL, cfg.LLM_MODEL)
+                    out = summarize(job["text"], cfg.OLLAMA_URL, cfg.LLM_MODEL, cfg.LLM_API)
                     mgr.set_summary(job["id"], out, len(job["text"]))
                 except Exception as e:  # Ollama 꺼져 있어도 전사는 계속
                     print("요약 실패(Ollama 확인):", e)

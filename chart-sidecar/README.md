@@ -14,6 +14,17 @@
 PC를 켤 때 자동 실행: `Win+R` → `shell:startup` 폴더에 `start.bat` 바로가기를 넣으세요.
 Bandicam(별도 노트북)은 백업 녹음용으로 그대로 두세요. 이 앱은 원장실 PC의 마이크를 직접 들어요.
 
+## AMD GPU(예: RX 6700 XT 12GB)일 때
+faster-whisper는 NVIDIA 전용이라, AMD에서는 아래처럼 **whisper.cpp 서버(Vulkan)** 와 **LM Studio**를 씁니다. (3·4번 대신 이 구성)
+1. **전사**: whisper.cpp의 Vulkan 지원 빌드를 준비합니다 (배포본에 Vulkan 빌드가 없으면 `cmake -DGGML_VULKAN=1`로 직접 빌드, Vulkan SDK 필요).
+   한국어는 `ggml-large-v3.bin`(또는 더 빠른 `large-v3-turbo`) 모델을 받아 `whisper-server -m 모델파일 --port 8080` 으로 켭니다.
+   앱 쪽: `CHART_WHISPER_BACKEND=server` (주소 기본 `http://127.0.0.1:8080`)
+2. **요약**: [LM Studio](https://lmstudio.ai)를 설치하고 Qwen2.5 7B Instruct 또는 14B(GGUF)를 받아 Local Server를 켭니다 (GPU offload는 Vulkan/ROCm 자동 선택).
+   앱 쪽: `CHART_LLM_API=openai`, `CHART_OLLAMA_URL=http://127.0.0.1:1234`, `CHART_LLM_MODEL=LM Studio에 표시된 모델 이름`
+   (Ollama도 AMD를 일부 지원하지만 카드마다 달라서, 안 되면 LM Studio가 더 쉬워요.)
+3. 12GB 기준 추천: 전사 large-v3(약 3~4GB) + 요약 7B~8B 4비트(약 5GB). 14B는 합이 빠듯해 느려질 수 있어요.
+환경변수는 `start.bat`에 `set CHART_...=값` 줄로 넣으면 돼요.
+
 ## 쓰는 법
 - 상담이 시작되면 **"상담 중" 카드**가 생기고, 내용이 항목별 칸으로 나뉘어 30초마다 갱신돼요.
 - 90초 이상 말이 없으면 카드가 확정되고 최종 요약이 만들어져요. 다음 말부터는 새 환자 카드예요.

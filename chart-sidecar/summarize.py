@@ -38,17 +38,22 @@ def join(sections):
     return "\n\n".join(f"{k}\n{sections[k]}" for k in CATS if sections.get(k))
 
 
-def summarize(text, base_url, model, timeout=300):
-    body = json.dumps({
-        "model": model, "stream": False, "format": "json",
-        "options": {"temperature": 0.1},
-        "messages": [{"role": "system", "content": SYSTEM},
-                     {"role": "user", "content": "상담 녹취:\n" + text[-12000:]}],
-    }).encode()
-    req = urllib.request.Request(base_url.rstrip("/") + "/api/chat", body,
-                                 {"Content-Type": "application/json"})
+def summarize(text, base_url, model, api="ollama", timeout=300):
+    msgs = [{"role": "system", "content": SYSTEM},
+            {"role": "user", "content": "상담 녹취:\n" + text[-12000:]}]
+    base = base_url.rstrip("/")
+    if api == "openai":  # LM Studio, llama.cpp 서버 등
+        url = base + "/v1/chat/completions"
+        body = {"model": model, "messages": msgs, "temperature": 0.1, "stream": False}
+    else:
+        url = base + "/api/chat"
+        body = {"model": model, "messages": msgs, "stream": False, "format": "json",
+                "options": {"temperature": 0.1}}
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = parse(json.load(r)["message"]["content"])
+        d = json.load(r)
+    raw = d["choices"][0]["message"]["content"] if api == "openai" else d["message"]["content"]
+    out = parse(raw)
     if not out:
         raise ValueError("요약 형식 오류")
     return out

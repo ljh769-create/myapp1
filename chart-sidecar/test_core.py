@@ -85,3 +85,39 @@ def test_parse():
     assert list(d) == CATS and d["치료"] == "침\n뜸" and d["현병력"] == ""
     assert join(d).startswith("주소증\n우측") and "현병력" not in join(d)
     assert parse("json 아님") == {}
+
+
+def _fake(handler_body):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = {}
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            seen["path"] = self.path; seen["ctype"] = self.headers["Content-Type"]
+            seen["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+            out = json.dumps(handler_body(seen)).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out)
+    srv = HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, seen
+
+def test_whisper_server_backend():
+    from audio import ServerTranscriber
+    srv, seen = _fake(lambda s: {"text": " 무릎이 아파요 "})
+    tr = ServerTranscriber(f"http://127.0.0.1:{srv.server_port}", "한의원")
+    audio = (np.random.randn(16000) * 0.1).astype("float32")
+    assert tr(audio) == "무릎이 아파요"
+    assert seen["path"] == "/inference" and b"RIFF" in seen["body"] and "multipart/form-data" in seen["ctype"]
+    assert 'name="language"'.encode() in seen["body"]
+    srv.shutdown()
+
+def test_summarize_openai_and_ollama():
+    from summarize import summarize
+    js = '{"주소증": "허리 통증 호소함."}'
+    srv, seen = _fake(lambda s: {"choices": [{"message": {"content": js}}]})
+    d = summarize("허리가 아파요", f"http://127.0.0.1:{srv.server_port}", "m", api="openai")
+    assert d["주소증"].startswith("허리") and seen["path"] == "/v1/chat/completions"
+    srv.shutdown()
+    srv, seen = _fake(lambda s: {"message": {"content": js}})
+    d = summarize("허리가 아파요", f"http://127.0.0.1:{srv.server_port}", "m")
+    assert d["주소증"].startswith("허리") and seen["path"] == "/api/chat"
+    srv.shutdown()

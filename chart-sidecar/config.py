@@ -19,7 +19,9 @@ SPEECH_RMS = float(E("CHART_SPEECH_RMS", "0.012"))  # 말소리로 볼 최소 �
 CUT_SILENCE_SEC = float(E("CHART_CUT_SILENCE_SEC", "1.2"))  # 말이 이만큼 쉬면 그 자리에서 전사
 MAX_CHUNK_SEC = float(E("CHART_MAX_CHUNK_SEC", "30"))  # 이어 말해도 이 길이마다 전사
 
-# 로컬 전사 (faster-whisper)
+# 로컬 전사. faster = faster-whisper(NVIDIA GPU 또는 CPU), server = whisper.cpp 서버(AMD GPU 등)
+WHISPER_BACKEND = E("CHART_WHISPER_BACKEND", "faster")
+WHISPER_SERVER_URL = E("CHART_WHISPER_SERVER_URL", "http://127.0.0.1:8080")
 WHISPER_MODEL = E("CHART_WHISPER_MODEL", "large-v3")
 WHISPER_DEVICE = E("CHART_WHISPER_DEVICE", "auto")  # auto/cuda/cpu
 WHISPER_PROMPT = E(
@@ -27,6 +29,7 @@ WHISPER_PROMPT = E(
     "한의원 진료 상담. 침, 뜸, 부항, 추나, 한약, 물리치료, 통증, 어지러움, 요통, 목디스크, 교통사고, 테이핑.",
 )
 
-# 로컬 LLM (Ollama)
-OLLAMA_URL = E("CHART_OLLAMA_URL", "http://127.0.0.1:11434")
+# 로컬 LLM. ollama = Ollama, openai = LM Studio·llama.cpp 서버 같은 OpenAI 호환 서버
+LLM_API = E("CHART_LLM_API", "ollama")
+OLLAMA_URL = E("CHART_OLLAMA_URL", "http://127.0.0.1:11434")  # LM Studio면 http://127.0.0.1:1234
 LLM_MODEL = E("CHART_LLM_MODEL", "qwen2.5:14b")

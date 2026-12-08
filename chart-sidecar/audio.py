@@ -52,11 +52,45 @@ class Transcriber:
         return " ".join(s.text.strip() for s in segs).strip()
 
 
+class ServerTranscriber:
+    """whisper.cpp 서버(whisper-server)에 음성 조각을 보내 전사해요. AMD GPU(Vulkan)에서 쓰기 좋아요."""
+
+    def __init__(self, url, prompt):
+        self.url, self.prompt = url.rstrip("/") + "/inference", prompt
+
+    @staticmethod
+    def wav_bytes(audio, rate=16000):
+        import io
+        import wave
+        pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
+        b = io.BytesIO()
+        with wave.open(b, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate); w.writeframes(pcm)
+        return b.getvalue()
+
+    def __call__(self, audio):
+        import json
+        import urllib.request
+        bd = "----chartsidecar"
+        fields = {"response_format": "json", "language": "ko", "temperature": "0.0", "prompt": self.prompt}
+        body = b""
+        for k, v in fields.items():
+            body += f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        body += (f'--{bd}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+                 f'Content-Type: audio/wav\r\n\r\n').encode() + self.wav_bytes(audio) + f"\r\n--{bd}--\r\n".encode()
+        req = urllib.request.Request(self.url, body, {"Content-Type": f"multipart/form-data; boundary={bd}"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return (json.load(r).get("text") or "").strip()
+
+
 def listen(cfg, on_text, stop):
     """마이크 -> 구간 -> 전사 -> on_text(text, ts). stop 이 켜질 때까지 돕니다."""
     import sounddevice as sd
 
-    tr = Transcriber(cfg.WHISPER_MODEL, cfg.WHISPER_DEVICE, cfg.WHISPER_PROMPT)
+    if cfg.WHISPER_BACKEND == "server":
+        tr = ServerTranscriber(cfg.WHISPER_SERVER_URL, cfg.WHISPER_PROMPT)
+    else:
+        tr = Transcriber(cfg.WHISPER_MODEL, cfg.WHISPER_DEVICE, cfg.WHISPER_PROMPT)
     seg = Segmenter(cfg.SAMPLE_RATE, cfg.SPEECH_RMS, cfg.CUT_SILENCE_SEC, cfg.MAX_CHUNK_SEC)
     q = queue.Queue()
     dev = cfg.MIC_DEVICE

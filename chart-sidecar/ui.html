@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>상담 자동 차팅</title>
+<style>
+body{font-family:"Malgun Gothic",sans-serif;background:#f3f5f4;margin:0;padding:12px;color:#222}
+h1{font-size:17px;margin:0 0 10px}
+.card{background:#fff;border:1px solid #cfd6d3;border-radius:10px;padding:12px;margin-bottom:12px}
+.card.active{border-color:#2e7d5b;box-shadow:0 0 0 2px #cde8dc}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.badge{font-size:12px;padding:2px 8px;border-radius:10px;background:#e6e9e8}
+.active .badge{background:#2e7d5b;color:#fff}.copied .badge{background:#dfe8f6}
+textarea{width:100%;box-sizing:border-box;min-height:130px;font:15px/1.5 "Malgun Gothic",sans-serif;border:1px solid #cfd6d3;border-radius:6px;padding:8px}
+input{border:1px solid #cfd6d3;border-radius:6px;padding:5px 8px;width:110px}
+button{border:1px solid #b9c3bf;background:#fff;border-radius:6px;padding:6px 10px;cursor:pointer}
+button.main{background:#2e7d5b;color:#fff;border-color:#2e7d5b;font-size:15px;padding:8px 18px}
+details{margin-top:8px;font-size:13px;color:#555}details pre{white-space:pre-wrap;margin:6px 0 0}
+.empty{color:#888;text-align:center;padding:40px}
+</style></head><body>
+<h1>🎙 상담 자동 차팅 <small id="st" style="font-weight:normal;color:#888"></small></h1>
+<div id="list"></div>
+<script>
+const $=s=>document.querySelector(s);
+const post=(op,id,value)=>fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,id,value})});
+const fmt=t=>new Date(t*1000).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
+let last='';
+async function load(){
+  if(document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) return; // 입력 중엔 화면을 바꾸지 않아요
+  let d; try{d=await (await fetch('/api/sessions')).json()}catch(e){$('#st').textContent='연결 끊김';return}
+  $('#st').textContent='';
+  const key=JSON.stringify(d); if(key===last) return; last=key;
+  const L=$('#list'); L.innerHTML='';
+  if(!d.length){L.innerHTML='<div class="empty">말씀이 시작되면 여기에 환자별 카드가 생겨요.</div>';return}
+  d.forEach((s,i)=>{
+    const c=document.createElement('div');
+    const done=s.status!=='active';
+    c.className='card'+(!done?' active':'')+(s.copied_at?' copied':'');
+    const state=!done?'상담 중':(s.copied_at?'복사함':'정리 완료');
+    c.innerHTML=`<div class="row"><b>${fmt(s.started)}</b><span class="badge">${state}</span>
+      <input placeholder="환자 이름(메모)" value="${(s.patient||'').replace(/"/g,'&quot;')}">
+      <span style="flex:1"></span>
+      ${i<d.length-1?'<button data-op="merge">앞 카드와 합치기</button>':''}
+      <button data-op="resummarize">다시 요약</button><button data-op="delete">삭제</button></div>
+      <textarea placeholder="요약이 만들어지는 중..."></textarea>
+      <div class="row" style="margin-top:8px"><button class="main" data-op="copy">📋 복사</button></div>
+      <details><summary>전사 원문 보기</summary><pre></pre></details>`;
+    c.querySelector('textarea').value=s.summary||'';
+    c.querySelector('pre').textContent=s.text;
+    const ta=c.querySelector('textarea');
+    ta.onchange=()=>post('summary',s.id,ta.value);
+    c.querySelector('input').onchange=e=>post('patient',s.id,e.target.value);
+    c.querySelectorAll('button').forEach(b=>b.onclick=async()=>{
+      const op=b.dataset.op;
+      if(op==='copy'){await navigator.clipboard.writeText(ta.value);await post('copied',s.id);b.textContent='✔ 복사됨';}
+      else if(op==='delete'){if(confirm('이 카드를 삭제할까요?')) await post('delete',s.id);}
+      else await post(op,s.id);
+      last='';load();
+    });
+    L.appendChild(c);
+  });
+}
+setInterval(load,2000);load();
+</script></body></html>

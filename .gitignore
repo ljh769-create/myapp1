@@ -1,3 +1,6 @@
 data/
 node_modules/
 .env
+chart-sidecar/data/
+__pycache__/
+.pytest_cache/

@@ -167,18 +167,19 @@
           <div class="me">지금 사용자: <b>${esc(me())}</b> · <a href="#" data-a="whoami">바꾸기</a></div>
         </div>
         <div class="htabs">
-          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['settings', '설정']]
+          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['herbs', '약재·처방'], ['settings', '설정']]
             .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
         </div>
         <div id="body"></div>
       </div>
-      ${tab === 'board' ? '<button class="fab" data-a="new">＋ 새 한약</button>' : ''}
+      ${tab === 'board' ? `<button class="fab" data-a="new">＋ 새 한약</button>${S.photoRead ? '<button class="fab fab2" data-a="batch">📷 조제 사진</button>' : ''}` : ''}
       ${tab === 'alarm' ? '<button class="fab" data-a="depart">＋ 출발 등록</button>' : ''}`;
     const body = $app.querySelector('#body');
     if (tab === 'alarm') body.innerHTML = alarmHTML();
     if (tab === 'board') body.innerHTML = boardHTML(counts);
     if (tab === 'today') body.innerHTML = todayHTML();
     if (tab === 'stock') body.innerHTML = stockHTML();
+    if (tab === 'herbs') { body.innerHTML = herbsHTML(); bindHerbs(body); }
     if (tab === 'patients') body.innerHTML = patientsHTML();
     if (tab === 'naver') body.replaceChildren(window.HerbNaver.el());
     if (tab === 'settings') body.innerHTML = settingsHTML();
@@ -299,7 +300,9 @@
   function boardHTML(counts) {
     const sent = S.orders.filter((o) => o.status === 'sent' && match(o)).sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''));
     const lw = low();
+    const hl = (S.herbs || []).filter((h) => h.use !== false && h.proper > 0 && h.qty < h.proper);
     return `
+      ${hl.length ? `<div class="warnbox" data-tab="herbs" style="cursor:pointer">🌿 <b>약재 적정재고 미달 ${hl.length}종</b> — ${hl.slice(0, 8).map((h) => esc(h.name)).join(', ')}${hl.length > 8 ? ' 외' : ''}</div>` : ''}
       ${lw.length ? `<div class="warnbox" data-tab="stock" style="cursor:pointer">⚠ <b>재고 부족 — 주문/제작 필요</b><br>${lw.map((x) => `${esc(x.name)} ${x.qty}${esc(x.unit)}${x.min ? ` (최소 ${x.min})` : ''}`).join(' · ')}</div>` : ''}
       ${(() => { const t = S.orders.filter(needTrack); return t.length ? `<div class="warnbox">📦 <b>로젠 접수할 택배 ${t.length}건</b>: ${t.map((o) => `<a href="#" data-track="${o.id}">${esc(o.patient)} ${esc(roundTxt(o))}</a>`).join(' · ')}</div>` : ''; })()}
       ${S.photoRead ? `<div class="two" style="margin-bottom:10px"><button class="ab p" data-a="newphoto" style="min-height:50px">📷 사진으로 새 카드</button><button class="ab p" data-a="batch" style="min-height:50px">🏷 조제 사진 한꺼번에</button></div>` : ''}
@@ -347,7 +350,7 @@
         ${(o.photos || []).length ? `<span class="badge">📷 ${o.photos.length}</span>` : ''}
         ${o.weight ? `<span class="badge">⚖️ ${o.weight}g</span>` : ''}
         ${o.delivery === '택배' && o.status !== 'sent' && msgWhy(o.patient) === '연락처 없음' ? '<span class="badge">📵 연락처 없음</span>' : ''}</div>
-      <div class="meta">${esc(o.formula || '처방 미기재')}${o.pkgDays ? ` · 🗓 ${o.pkgDays}일 패키지(~${md2(o.pkgEnd)})` : ''}${o.location ? ' · 📦 ' + esc(o.location) : ''} · ${fmt(o.updatedAt)}</div>
+      <div class="meta">${esc(o.formula || '처방 미기재')}${rxSummary(o) ? ' · ' + esc(rxSummary(o)) : ''}${o.pkgDays ? ` · 🗓 ${o.pkgDays}일 패키지(~${md2(o.pkgEnd)})` : ''}${o.location ? ' · 📦 ' + esc(o.location) : ''} · ${fmt(o.updatedAt)}</div>
       ${o.assignee ? `<div class="who">조제: <b>${esc(o.assignee)}</b></div>` : ''}
       ${o.status === 'sent' ? `<div class="who">${esc(o.delivery)} ${fmt(o.sentAt)} · ${esc(o.history[o.history.length - 1]?.by || '')}${(() => { const m = (o.messages || []).slice(-1)[0]; return m ? (m.ok ? ' · 💬 알림톡 보냄' : ` · <span style="color:#b3261e">💬 안 보냄(${esc(m.error)})</span>`) : ''; })()}</div>` : ''}
       ${o.dosage ? `<div class="who">💊 ${esc(o.dosage.length > 40 ? o.dosage.slice(0, 40) + '…' : o.dosage)}</div>` : ''}
@@ -383,7 +386,7 @@
     const d = new Date();
     const wd = '일월화수목금토'[d.getDay()];
     const by = (k) => S.orders.filter((o) => o.status === k);
-    const line = (o, extra = '') => `${o.patient} ${roundTxt(o)}${o.formula ? ' ' + o.formula : ''}${extra}`;
+    const line = (o, extra = '') => `${o.patient} ${roundTxt(o)}${o.formula ? ' ' + o.formula : ''}${rxSummary(o) ? ' ' + rxSummary(o) : ''}${extra}`;
     const sec = (title, list) => `- ${title}\n${list.length ? list.join('\n') : '(없음)'}`;
     const sentToday = S.orders.filter((o) => o.status === 'sent' && isToday(o.sentAt));
     const madeToday = S.orders.filter((o) => o.history.some((h) => h.to === 'done' && isToday(h.at) && h.from === 'compounding'));
@@ -632,6 +635,12 @@
           : installEvt ? '<button class="ab p" data-a="install">홈 화면에 앱 설치</button>'
           : /iPhone|iPad/.test(navigator.userAgent) ? '사파리 아래 <b>공유(□↑)</b> → <b>홈 화면에 추가</b>'
           : '크롬 오른쪽 위 <b>⋮</b> → <b>앱 설치</b> 또는 <b>홈 화면에 추가</b>'}</div>
+      <div class="panel" style="background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0">
+        <h3>📋 하루 업무 보고 (텔레그램)</h3>
+        <p class="sub">매일 저녁 자동으로 텔레그램에 보내요. 환자 이름은 가려서(김○수) 나가요.</p>
+        <button class="ab" data-a="reportview">미리보기</button> <button class="ab p" data-a="reportsend">지금 보내기</button>
+        <pre class="sum" id="reportbox" style="display:none"></pre>
+      </div>
       <p><button class="ab" data-a="csv">⬇ 전체 목록 엑셀(CSV) 받기</button></p>
       <p><button class="ab w" data-a="logout">로그아웃</button></p>`;
   }
@@ -656,17 +665,239 @@
   }
   const segVal = (el, name) => el.querySelector(`[data-seg="${name}"] .on`)?.dataset.v;
 
+  // ---------- 약재·처방 ----------
+  const findRecipe = (name) => { const n = (name || '').replace(/\s/g, ''); return n ? (S.recipes || []).find((r) => r.name.replace(/\s/g, '') === n) : null; };
+  const herbByName = (n) => (S.herbs || []).find((h) => h.name === n);
+  function herbDeductHTML(o) {
+    const rc = o.items?.length ? { name: o.formula || '개별처방', items: o.items } : findRecipe(o.formula);
+    if (!rc) return `<div class="hint">처방 상세에 약재가 없고, 처방 목록에 '${esc(o.formula || '-')}'가 없어 약재는 차감되지 않아요.</div>`;
+    if (!o.cheop) return '<div class="hint">첩수가 없어 약재는 차감되지 않아요. (카드 이름을 눌러 첩수 입력)</div>';
+    if (o.herbsDeducted) return '<div class="hint">이 카드는 이미 약재를 차감했어요.</div>';
+    return `<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="dh" checked style="width:auto"> 약재 자동 차감: ${esc(rc.name)} × ${o.cheop}첩</label>
+      <div class="hint" style="margin-top:-6px">${rc.items.map((i) => { const h = herbByName(i.herb); return `${esc(i.herb)} ${+(i.dose * o.cheop).toFixed(2)}${h ? esc(h.unit) : 'g <b style="color:#b3261e">(미등록)</b>'}`; }).join(' · ')}</div>`;
+  }
+  let hq = '', showRecipes = false;
+  function herbsHTML() {
+    const hs = (S.herbs || []).filter((h) => !hq || h.name.includes(hq)).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const rcs = (S.recipes || []).filter((r) => !hq || r.name.includes(hq) || r.items.some((i) => i.herb.includes(hq)));
+    const isLow = (h) => h.proper > 0 && h.qty < h.proper;
+    return `<p class="sub">차트에서 뽑은 <b>약재 재고 엑셀</b>과 <b>처방 구성 엑셀</b>을 올리면 한 번에 맞춰져요. 인수인계 때마다 다시 올려도 됩니다 (올리기 전에 바뀌는 내용을 보여줘요). 조제완료 때 <b>처방 × 첩수</b>만큼 약재가 자동으로 빠져요.</p>
+      <div class="acts" style="margin-bottom:10px">
+        <button class="ab p" data-import="herbs">📥 약재 재고 엑셀 올리기</button>
+        <button class="ab p" data-import="recipes">📥 처방 구성 엑셀 올리기</button>
+        ${S.photoRead ? `<label class="ab p" style="cursor:pointer">📷 약재 재고 스샷 올리기 (여러 장)<input type="file" id="herbshots" accept="image/*" multiple hidden></label>` : ''}
+        <input type="file" id="impfile" accept=".xlsx,.csv,.txt" hidden>
+      </div>
+      <input class="search" id="hq" type="search" placeholder="약재·처방 검색" value="${esc(hq)}">
+      <h3 style="margin:12px 4px 8px">🌿 약재 ${S.herbs?.length || 0}종 ${(S.herbs || []).filter(isLow).length ? `<span class="badge r">미달 ${(S.herbs || []).filter(isLow).length}</span>` : ''}</h3>
+      <table class="tbl"><tr><th>약재</th><th>재고</th><th>적정</th><th></th></tr>
+        ${hs.map((h) => `<tr class="${isLow(h) ? 'lowrow' : ''}"><td><b>${esc(h.name)}</b>${h.use === false ? ' <small style="color:var(--mut)">(미사용)</small>' : ''}</td>
+          <td><b class="${h.qty < 0 ? 'zero' : ''}">${h.qty}</b>${esc(h.unit)}</td><td>${h.proper || '-'}</td>
+          <td><div class="acts" style="margin:0"><button class="ab" data-hin="${h.id}">입고</button><button class="ab" data-hset="${h.id}">실사</button><button class="ab" data-hmin="${h.id}">적정</button></div></td></tr>`).join('') || '<tr><td colspan="4" class="empty">아직 없어요. 엑셀을 올려 주세요.</td></tr>'}
+      </table>
+      <h3 style="margin:16px 4px 8px">📜 처방 ${S.recipes?.length || 0}개 <button class="ab" data-a="togglerc">${showRecipes || hq ? '접기' : '펼치기'}</button></h3>
+      ${showRecipes || hq ? rcs.slice(0, 300).map((r) => `<div class="hcard"><b>${esc(r.name)}</b> <span class="badge">${r.items.length}종</span>
+        <div class="meta">${r.items.map((i) => `${esc(i.herb)} ${i.dose}${herbByName(i.herb) ? '' : '<b style="color:#b3261e">?</b>'}`).join(' · ')}</div></div>`).join('') : ''}
+      <h3 style="margin:16px 4px 8px">최근 약재 변동</h3>
+      <div class="hist">${(S.herbLog || []).slice(0, 40).map((l) => `<div><time>${fmt(l.at)}</time><b>${esc(l.by)}</b> ${esc(l.name)} ${l.delta > 0 ? '+' : ''}${l.delta} → ${l.after} · ${esc(l.reason)}</div>`).join('') || '<div class="empty">기록 없음</div>'}</div>`;
+  }
+  function bindHerbs(body) {
+    const s = body.querySelector('#hq');
+    s.oninput = () => { hq = s.value.trim(); const pos = s.selectionStart; render(); const n = $app.querySelector('#hq'); n.focus(); n.setSelectionRange(pos, pos); };
+    const hs = body.querySelector('#herbshots');
+    if (hs) hs.onchange = async () => {
+      const files = [...hs.files].slice(0, 30); hs.value = ''; if (!files.length) return;
+      const all = new Map(); const errs = []; let done = 0;
+      toast(`스샷 ${files.length}장 읽는 중… (장당 10~30초)`);
+      const queue = [...files];
+      const worker = async () => { while (queue.length) { const f = queue.shift();
+        try { const r = await api('POST', '/api/herb/scan-herbs', { image: await shrink(f, 2000) }); for (const x of r.rows) all.set(x.name, { ...(all.get(x.name) || {}), ...Object.fromEntries(Object.entries(x).filter(([, v]) => v !== null && v !== '')) }); }
+        catch (e) { errs.push(`${f.name}: ${e.message}`); }
+        toast(`스샷 읽는 중… ${++done}/${files.length}`); } };
+      await Promise.all([worker(), worker()]);
+      if (!all.size) return toast('약재를 읽지 못했어요. ' + (errs[0] || ''), true);
+      // 엑셀과 같은 미리보기 화면으로 보냄 → 확인 후 가져오기
+      const rows = [['약재명', '단위', '오늘재고', '적정재고', '입고평균단가'], ...[...all.values()].map((x) => [x.name, x.unit || 'g', x.qty ?? '', x.proper ?? '', x.price ?? ''].map(String))];
+      previewHerbs(rows);
+      if (errs.length) toast(`${errs.length}장은 못 읽었어요. 다시 찍어 올려 주세요.`, true);
+    };
+    const fi = body.querySelector('#impfile');
+    body.querySelectorAll('[data-import]').forEach((b) => (b.onclick = () => { fi.dataset.kind = b.dataset.import; fi.value = ''; fi.click(); }));
+    fi.onchange = async () => {
+      const file = fi.files[0]; if (!file) return;
+      try {
+        const rows = Array.from(await window.readSheetFile(file), (r) => Array.from(r || [], (c) => String(c ?? '').trim()));
+        fi.dataset.kind === 'herbs' ? previewHerbs(rows) : previewRecipes(rows);
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+  // 머리글 줄 찾기: 위쪽 20줄 안에서 조건에 맞는 줄
+  function findHeader(rows, test) {
+    for (let i = 0; i < Math.min(rows.length, 20); i++) if (test(rows[i].map((c) => c.replace(/\s/g, '')))) return i;
+    return -1;
+  }
+  const col = (hdr, ...res) => { for (const re of res) { const i = hdr.findIndex((h) => re.test(h)); if (i >= 0) return i; } return -1; };
+  const toNum = (v) => { const n = Number(String(v).replace(/[,\s]/g, '')); return v !== '' && Number.isFinite(n) ? n : null; };
+
+  function previewHerbs(rows) {
+    const hi = findHeader(rows, (r) => r.some((c) => /^(약재명|약재|본초명|품명)$/.test(c)));
+    if (hi < 0) return toast('머리글(약재명)을 찾지 못했어요. 첫 줄에 "약재명" 칸이 있는 엑셀인지 확인해 주세요.', true);
+    const hdr = rows[hi].map((c) => c.replace(/\s/g, ''));
+    const ci = {
+      name: col(hdr, /^약재명$/, /^약재$/, /^품명$/, /^본초명$/),
+      qty: col(hdr, /^(오늘재고|현재고|현재재고|재고량|재고수량|재고)$/),
+      proper: col(hdr, /^적정재고$/, /적정/),
+      unit: col(hdr, /^단위$/),
+      price: col(hdr, /입고평균단가/, /평균단가/, /^단가$/),
+      use: col(hdr, /^사용(여부)?$/),
+    };
+    const data = rows.slice(hi + 1).filter((r) => r[ci.name]).map((r) => ({
+      name: r[ci.name], qty: ci.qty >= 0 ? toNum(r[ci.qty]) : null, proper: ci.proper >= 0 ? toNum(r[ci.proper]) : null,
+      unit: ci.unit >= 0 ? r[ci.unit] : '', price: ci.price >= 0 ? toNum(r[ci.price]) : null,
+      use: ci.use >= 0 ? !/^(n|아니오|미사용|x)$/i.test(r[ci.use]) : undefined,
+    }));
+    if (!data.length) return toast('가져올 약재가 없어요.', true);
+    const isNew = (d) => !herbByName(d.name);
+    const changed = data.filter((d) => !isNew(d) && d.qty != null && d.qty !== herbByName(d.name).qty);
+    const found = Object.entries(ci).filter(([, v]) => v >= 0).map(([k, v]) => `${{ name: '약재명', qty: '재고', proper: '적정재고', unit: '단위', price: '단가', use: '사용' }[k]}←"${rows[hi][v]}"`).join(', ');
+    sheet(`<h3>약재 재고 가져오기 확인</h3>
+      <p class="hint">숫자가 틀려 보이는 줄은 가져온 뒤 그 약재의 <b>실사</b>로 고치면 돼요.</p>
+      <p class="sub">읽은 칸: ${esc(found)}${ci.qty < 0 ? '<br><b style="color:#b3261e">재고 칸을 못 찾았어요 — 목록과 적정재고만 들어갑니다.</b>' : ''}</p>
+      <p>총 <b>${data.length}</b>종 · 새 약재 <b>${data.filter(isNew).length}</b> · 재고 숫자 바뀜 <b>${changed.length}</b></p>
+      <table class="tbl"><tr><th>약재</th><th>지금</th><th>엑셀</th><th>적정</th></tr>
+        ${data.slice(0, 300).map((d) => { const h = herbByName(d.name); return `<tr class="${!h ? '' : h.qty !== d.qty && d.qty != null ? 'lowrow' : ''}"><td>${esc(d.name)}${!h ? ' <span class="badge">새로</span>' : ''}</td><td>${h ? h.qty : '-'}</td><td><b>${d.qty ?? '-'}</b> ${esc(d.unit)}</td><td>${d.proper ?? '-'}</td></tr>`; }).join('')}
+      </table>
+      <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sync" checked style="width:auto"> 현재 재고를 엑셀 숫자로 맞추기 (끄면 목록·적정재고·단가만 갱신)</label>
+      <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">가져오기</button></div>`, (el) => {
+      el.querySelector('#ok').onclick = async () => {
+        try { const r = await api('POST', '/api/herb/herbs/import', { rows: data, syncQty: el.querySelector('#sync').checked }); el.remove(); toast(`약재 ${r.added}종 추가, ${r.updated}종 갱신`); load(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
+  }
+
+  function previewRecipes(rows) {
+    const hi = findHeader(rows, (r) => r.some((c) => /^(처방명|처방)$/.test(c)));
+    if (hi < 0) return toast('머리글(처방명)을 찾지 못했어요.', true);
+    const hdr = rows[hi].map((c) => c.replace(/\s/g, ''));
+    const ci = {
+      name: col(hdr, /^처방명$/, /^처방$/),
+      herb: col(hdr, /^약재명$/, /^약재$/, /^본초명$/),
+      dose: col(hdr, /1첩/, /첩당/, /^용량/, /^중량/, /^(g|량|수량)$/),
+      comp: col(hdr, /구성/, /조성/, /^내용$/),
+    };
+    const map = new Map();
+    let cur = '';
+    for (const r of rows.slice(hi + 1)) {
+      if (r[ci.name]) cur = r[ci.name];
+      if (!cur) continue;
+      if (!map.has(cur)) map.set(cur, []);
+      if (ci.herb >= 0 && r[ci.herb] && ci.dose >= 0) {
+        const d = toNum(r[ci.dose]); if (d > 0) map.get(cur).push({ herb: r[ci.herb], dose: d });
+      } else if (ci.comp >= 0 && r[ci.comp]) {
+        // "감초 4, 당귀 8g" 같은 한 칸짜리 구성
+        for (const m of r[ci.comp].matchAll(/([가-힣A-Za-z()]+)\s*([\d.]+)\s*g?/g)) map.get(cur).push({ herb: m[1], dose: Number(m[2]) });
+      }
+    }
+    const recipes = [...map].map(([name, items]) => ({ name, items })).filter((r) => r.items.length);
+    if (!recipes.length) return toast('처방 구성을 읽지 못했어요. "처방명 / 약재명 / 1첩 용량" 칸이 있는지 확인해 주세요.', true);
+    const unknown = [...new Set(recipes.flatMap((r) => r.items.map((i) => i.herb)).filter((h) => !herbByName(h)))];
+    sheet(`<h3>처방 구성 가져오기 확인</h3>
+      <p>처방 <b>${recipes.length}</b>개 · 새 처방 <b>${recipes.filter((r) => !findRecipe(r.name)).length}</b> · 기존 처방은 구성이 엑셀 내용으로 바뀝니다.</p>
+      ${unknown.length ? `<div class="warnbox">약재 목록에 없는 이름 ${unknown.length}개: ${unknown.slice(0, 30).map(esc).join(', ')}${unknown.length > 30 ? ' …' : ''}<br>약재 엑셀을 먼저 올리거나 이름을 맞춰야 이 약재는 자동 차감돼요.</div>` : '<p>✅ 모든 약재가 약재 목록과 맞아요.</p>'}
+      ${recipes.slice(0, 15).map((r) => `<div class="hcard"><b>${esc(r.name)}</b> <span class="badge">${r.items.length}종</span><div class="meta">${r.items.map((i) => `${esc(i.herb)} ${i.dose}`).join(' · ')}</div></div>`).join('')}
+      ${recipes.length > 15 ? `<p class="hint">…외 ${recipes.length - 15}개</p>` : ''}
+      <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">가져오기</button></div>`, (el) => {
+      el.querySelector('#ok').onclick = async () => {
+        try { const r = await api('POST', '/api/herb/recipes/import', { recipes }); el.remove(); toast(`처방 ${r.added}개 추가, ${r.updated}개 갱신`); load(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
+  }
+
+  // ---------- 처방 상세 (차트 처방 화면과 같은 항목) ----------
+  const itemsToText = (items) => (items || []).map((i) => `${i.herb} ${i.dose}`).join(' ');
+  const parseItems = (t) => [...String(t || '').matchAll(/([가-힣A-Za-z()]+)\s*([\d.]+)\s*g?/g)].map((m) => ({ herb: m[1], dose: Number(m[2]) })).filter((i) => i.dose > 0);
+  const rxSummary = (o) => (o.cheop ? `${o.cheop}첩${o.packs ? `, ${o.packs}팩` : ''}${o.packsPerDay || o.days || o.cc ? ` (${[o.packsPerDay && `1일${o.packsPerDay}팩`, o.days && `${o.days}일`, o.cc && `${o.cc}cc`].filter(Boolean).join(', ')})` : ''}` : '');
+  function rxHTML(o = {}, open = false) {
+    return `<details class="rxbox" ${open ? 'open' : ''}><summary>📜 처방 상세 <small>(약재·팩수·복용법 — 처방전 출력과 약재 차감에 쓰여요)</small></summary>
+      ${S.photoRead && o.id ? `<label class="ab" style="display:block;text-align:center;cursor:pointer;margin:6px 0">📷 차트 스샷으로 약재 다시 채우기<input type="file" accept="image/*" id="rxphoto" hidden></label><div id="rxphotomsg"></div>` : ''}
+      <label class="f"><span>약재 (1첩 g) — 차트처럼 입력: 인삼 4 당귀 5 감초 6</span><textarea name="itemsText" rows="2" placeholder="예: 숙지황 4 천궁 4 당귀 4 백작약 4">${esc(itemsToText(o.items))}</textarea></label>
+      <div class="rxgrid"></div>
+      <div class="two">
+        <label class="f"><span>1일 팩</span><input name="packsPerDay" type="number" inputmode="numeric" value="${o.packsPerDay ?? ''}"></label>
+        <label class="f"><span>복용일</span><input name="days" type="number" inputmode="numeric" value="${o.days ?? ''}"></label>
+      </div>
+      <div class="two">
+        <label class="f"><span>팩수</span><input name="packs" type="number" inputmode="numeric" value="${o.packs ?? ''}"></label>
+        <label class="f"><span>1팩 용량(cc)</span><input name="cc" type="number" inputmode="numeric" value="${o.cc ?? ''}"></label>
+      </div>
+      <div class="two">
+        <label class="f"><span>진단(항목)</span><input name="diag" value="${esc(o.diag || '')}" placeholder="예: 보약, 타박"></label>
+      </div></details>`;
+  }
+  function bindRx(el, f) {
+    const grid = el.querySelector('.rxgrid');
+    let packsTouched = !!f.packs.value;
+    const draw = () => {
+      const items = parseItems(f.itemsText.value);
+      const ch = Number(f.cheop.value) || 0;
+      const sum = items.reduce((a, i) => a + i.dose, 0);
+      grid.innerHTML = items.length ? `<table class="tbl"><tr><th>약재</th><th>1첩</th><th>${ch ? ch + '첩' : '총량'}</th><th>재고</th></tr>
+        ${items.map((i) => { const h = herbByName(i.herb); const tot = +(i.dose * ch).toFixed(2); return `<tr class="${h && ch && h.qty < tot ? 'lowrow' : ''}"><td>${esc(i.herb)}${h ? '' : ' <b style="color:#b3261e">(미등록)</b>'}</td><td>${i.dose}g</td><td>${ch ? tot + 'g' : '-'}</td><td>${h ? h.qty + esc(h.unit) : '-'}</td></tr>`; }).join('')}
+        <tr><th>${items.length}종</th><th>${+sum.toFixed(2)}g</th><th>${ch ? +(sum * ch).toFixed(1) + 'g' : ''}</th><th></th></tr></table>` : '';
+    };
+    const autoPacks = () => { if (!packsTouched && f.packsPerDay.value && f.days.value) f.packs.value = Number(f.packsPerDay.value) * Number(f.days.value); };
+    f.packs.addEventListener('input', () => { packsTouched = true; });
+    f.packsPerDay.addEventListener('input', autoPacks); f.days.addEventListener('input', autoPacks);
+    f.itemsText.addEventListener('input', draw); f.cheop.addEventListener('input', draw);
+    // 처방 목록에서 고르면 기본 구성을 채움 (가미는 여기서 고치면 됨)
+    f.formula.addEventListener('change', () => {
+      const rc = findRecipe(f.formula.value);
+      if (rc && !f.itemsText.value.trim()) { f.itemsText.value = itemsToText(rc.items); if (rc.cat && !f.diag.value) f.diag.value = rc.cat; el.querySelector('.rxbox').open = true; draw(); }
+    });
+    draw();
+  }
+  // 사진 읽기 결과(약재·첩·팩·복용법)를 폼에 채움. 처방 상세를 열어 바로 확인하게 함
+  function fillRxFromScan(el, f, d) {
+    if (d.items?.length) f.itemsText.value = itemsToText(d.items);
+    [['cheop', d.cheop], ['packsPerDay', d.packsPerDay], ['days', d.days], ['packs', d.packs], ['cc', d.cc]].forEach(([k, v]) => { if (v && f[k]) f[k].value = v; });
+    if (d.dosage && f.dosage && !f.dosage.value) f.dosage.value = d.dosage;
+    const box = el.querySelector('.rxbox'); if (box && d.items?.length) box.open = true;
+    f.itemsText.dispatchEvent(new Event('input'));
+  }
+  // 이미 있는 카드: 차트 스샷으로 처방 상세만 다시 채우기 (다음 회차에 처방이 바뀌었을 때)
+  function bindRxScan(el, f) {
+    const inp = el.querySelector('#rxphoto'); if (!inp) return;
+    inp.onchange = async () => {
+      const file = inp.files[0]; if (!file) return;
+      const msg = el.querySelector('#rxphotomsg');
+      msg.innerHTML = '<div class="hint">⏳ 스샷 읽는 중… (5~15초)</div>';
+      try {
+        const d = await api('POST', '/api/herb/scan', { image: await shrink(file) });
+        if (d.patient && f.patient.value && d.patient !== f.patient.value) msg.innerHTML = `<div class="warnbox">⚠ 스샷의 환자는 <b>${esc(d.patient)}</b>님인데 이 카드는 <b>${esc(f.patient.value)}</b>님이에요. 맞는 스샷인지 확인하세요.</div>`;
+        else msg.innerHTML = `<div class="hint">✅ 약재 ${d.items.length}종 읽음. 용량이 맞는지 확인하고 저장하세요.</div>`;
+        fillRxFromScan(el, f, d);
+      } catch (err) { msg.innerHTML = `<div class="warnbox">${esc(err.message)}</div>`; }
+      inp.value = '';
+    };
+  }
+  const readRx = (f) => ({
+    items: parseItems(f.itemsText.value), packsPerDay: f.packsPerDay.value || null, days: f.days.value || null,
+    packs: f.packs.value || null, cc: f.cc.value || null, diag: f.diag.value,
+  });
+
   function openNew(pre = {}) {
     const chips = (name, list) => (list && list.length > 1 ? `<div class="seg cand" data-cand="${name}">${list.slice(0, 8).map((v) => `<button type="button">${esc(v)}</button>`).join('')}</div>` : '');
     sheet(`<h3>새 한약 카드</h3>
-      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 차트·처방전 사진으로 채우기<input type="file" accept="image/*" capture="environment" id="photo" hidden></label></p><div id="photomsg"></div>` : ''}
+      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 차트 스샷·처방전 사진으로 채우기 (약재까지)<input type="file" accept="image/*" id="photo" hidden></label></p><div id="photomsg"></div>` : ''}
       ${pre.fromChart ? '<div class="warnbox" style="background:var(--gl);color:var(--gd)">차트 화면에서 읽어 왔어요. <b>이름·처방이 맞는지 확인</b>하고, 후보가 여러 개면 맞는 것을 눌러 주세요.</div>' : ''}
       <form id="nf">
         <label class="f"><span>환자 이름 *</span><input name="patient" required autocomplete="off" value="${esc(pre.patient || '')}"></label>${chips('patient', pre.patients)}
         <div id="dupwarn"></div>
         <label class="f"><span>처방</span><input name="formula" placeholder="예: 당귀수산" list="formulas" value="${esc(pre.formula || '')}"></label>${chips('formula', pre.formulas)}
         ${doseHTML('')}
-        <datalist id="formulas">${S.stock.map((s) => `<option value="${esc(s.name)}">`).join('')}</datalist>
+        <datalist id="formulas">${[...(S.recipes || []).map((r) => r.name), ...S.stock.map((s) => s.name)].map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
         <div class="f"><span>결제한 패키지 일수 (총 회차 자동 · 1회차 = ${S.cycle || 15}일)</span>
           ${segHTML('pkg', (S.pkgPresets || []).map((d) => [d, `${d}일`]), '')}
           <input name="pkgDays" type="number" min="15" max="730" inputmode="numeric" placeholder="직접 입력 (일)" style="margin-top:6px"><small id="pkginfo" style="color:var(--mut)"></small></div>
@@ -674,6 +905,9 @@
           <label class="f"><span>이번 회차</span><input name="round" type="number" min="1" max="99" inputmode="numeric"></label>
           <label class="f"><span>총 회차</span><input name="total" type="number" min="1" max="99" inputmode="numeric" value="6"></label>
         </div>
+        <label class="f"><span>첩수 (약재 자동 차감용)</span><input name="cheop" type="number" min="1" max="200" inputmode="numeric" placeholder="예: 20"></label>
+        <div id="rcinfo" class="hint" style="margin-top:-4px"></div>
+        ${rxHTML({ items: pre.items }, !!(pre.items && pre.items.length))}
         <div class="f"><span>처방전</span>${segHTML('rx', [['0', '아직 없음'], ['1', '받았음']], pre.fromChart ? '1' : '0')}</div>
         <div class="f"><span>구분</span>${segHTML('kind', [['비급여', '비급여'], ['자보', '자보'], ['기타', '기타']], '비급여')}</div>
         <div class="f"><span>받는 방법</span>${segHTML('delivery', [['택배', '택배'], ['직수', '직수'], ['내원', '내원']], '택배')}</div>
@@ -699,6 +933,13 @@
         if (!past) return;
         if (!f.round.value && past.round && (!past.total || past.round < past.total)) f.round.value = past.round + 1;
         if (past.total) f.total.value = past.total;
+        if (!f.cheop.value && past.cheop) f.cheop.value = past.cheop;
+        // 지난 회차 처방 그대로 이어받기 (가미 포함)
+        if (!f.itemsText.value.trim() && past.items?.length) {
+          f.itemsText.value = itemsToText(past.items);
+          ['packsPerDay', 'days', 'packs', 'cc', 'diag'].forEach((k) => { if (past[k] != null && !f[k].value) f[k].value = past[k]; });
+          f.itemsText.dispatchEvent(new Event('input'));
+        }
         if (!f.formula.value && past.formula) f.formula.value = past.formula;
         const setSeg = (n, v) => el.querySelectorAll(`[data-seg="${n}"] button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
         setSeg('delivery', past.delivery); setSeg('kind', past.kind);
@@ -724,6 +965,12 @@
         g.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
         if (g.dataset.cand === 'patient') { warn(); fillNext(); }
       }));
+      const rcInfo = () => {
+        const rc = findRecipe(f.formula.value);
+        el.querySelector('#rcinfo').innerHTML = f.formula.value ? (rc ? `✅ 등록된 처방: ${esc(rc.name)} (약재 ${rc.items.length}종)` : '⚠ 처방 목록에 없는 이름이에요. 약재 자동 차감이 안 됩니다.') : '';
+      };
+      f.formula.addEventListener('input', rcInfo); rcInfo();
+      bindRx(el, f);
       f.patient.addEventListener('input', warn);
       f.patient.addEventListener('change', fillNext);
       const ph = el.querySelector('#photo');
@@ -738,8 +985,9 @@
           if (d.chartNo && !f.note.value.includes(d.chartNo)) f.note.value = [f.note.value, `차트번호 ${d.chartNo}`, d.memo].filter(Boolean).join(' / ');
           else if (d.memo) f.note.value = [f.note.value, d.memo].filter(Boolean).join(' / ');
           if (d.delivery) el.querySelectorAll('[data-seg="delivery"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === d.delivery));
+          fillRxFromScan(el, f, d);
           const others = d.otherNames.filter((n) => n !== d.patient);
-          msg.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">📷 사진에서 읽었어요. <b>이름·처방·회차가 맞는지 꼭 확인</b>하세요.${d.patient ? '' : '<br><b>환자 이름을 못 읽었어요.</b> 직접 넣어 주세요.'}</div>`
+          msg.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">📷 사진에서 읽었어요${d.items?.length ? ` (약재 ${d.items.length}종)` : ''}. <b>이름·처방·회차·약재 용량이 맞는지 꼭 확인</b>하세요.${d.patient ? '' : '<br><b>환자 이름을 못 읽었어요.</b> 직접 넣어 주세요.'}</div>`
             + (others.length ? `<div class="seg cand">${others.map((n) => `<button type="button" data-pick="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : '');
           msg.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => { f.patient.value = b.dataset.pick; warn(); fillNext(); }));
           warn(); fillNext();
@@ -750,7 +998,7 @@
       f.onsubmit = async (e) => {
         e.preventDefault();
         const body = {
-          patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null,
+          patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null, ...readRx(f),
           hasRx: segVal(el, 'rx') === '1', kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), note: f.note.value,
           phone: f.phone.value, consent: f.consent.checked, adConsent: f.adConsent.checked, pkgDays: Number(f.pkgDays.value) || 0, dosage: f.dosage.value,
         };
@@ -786,7 +1034,7 @@
     const formulas = clean([p.formula, ...(p.formulas || [])]);
     // 재고 목록에 있는 처방명을 우선
     formulas.sort((a, b) => S.stock.some((s) => s.name === b) - S.stock.some((s) => s.name === a));
-    openNew({ fromChart: true, patient: patients[0] || '', patients, formula: formulas[0] || '', formulas, note: p.chartNo ? `차트번호 ${p.chartNo}` : '' });
+    openNew({ fromChart: true, items: Array.isArray(p.items) ? p.items : [], patient: patients[0] || '', patients, formula: formulas[0] || '', formulas, note: p.chartNo ? `차트번호 ${p.chartNo}` : '' });
   }
 
   async function move(id, to) {
@@ -802,14 +1050,15 @@
         <div class="f"><span>⚖️ 저울 사진 (내부 기록용, 환자에게 안 감)</span>${photoInput('dsc')}</div>
         <label class="f"><span>무게 (g)</span><input id="wt" type="number" inputmode="numeric" min="1" max="20000" placeholder="예: 868"></label>
         ${S.kakaoPhoto ? `<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sendph" style="width:auto" checked ${msgWhy(o.patient) ? 'disabled' : ''}> 사진을 환자에게 카톡으로 보내기 ${msgWhy(o.patient) ? `<small>(${esc(msgWhy(o.patient))})</small>` : `<small>${esc(maskPhone(contact(o.patient).phone))}</small>`}</label>` : ''}
-        ${o.status === 'compounding' ? useHTML('done', (x) => (x.name === '파우치' ? '' : x.name === '쌍화탕 박스' ? '' : '')) : ''}
+        ${o.status === 'compounding' ? useHTML('done', () => '') : ''}
+        ${o.status === 'compounding' ? herbDeductHTML(o) : ''}
         <label class="f"><span>메모 (선택)</span><input id="mn"></label>
         <div class="okrow"><button class="ab" data-close>취소</button><button class="ab p" id="ok">완료</button></div>`, (el) => {
         el.querySelectorAll('[data-loc]').forEach((b) => (b.onclick = () => { el.querySelector('#loc').value = b.dataset.loc; }));
         const getPh = bindPhotoInput(el, 'dph'), getSc = bindPhotoInput(el, 'dsc');
         el.querySelector('#ok').onclick = async () => {
           try {
-            await api('POST', `/api/herb/orders/${id}/move`, { ...body, location: el.querySelector('#loc').value, note: el.querySelector('#mn').value, use: readUse(el, 'done') });
+            await api('POST', `/api/herb/orders/${id}/move`, { ...body, location: el.querySelector('#loc').value, note: el.querySelector('#mn').value, use: readUse(el, 'done'), deductHerbs: el.querySelector('#dh') ? el.querySelector('#dh').checked : false });
             el.remove();
             let extra = '';
             const wt = Number(el.querySelector('#wt').value) || null;
@@ -862,6 +1111,35 @@
     catch (e) { toast(e.message, true); load(); }
   }
 
+  // 처방전 출력: 차트 처방 화면의 가운데(처방전) 부분만. 받은 양식이 오면 이 틀만 바꾸면 됨
+  function printRx(o) {
+    const items = o.items || [];
+    if (!items.length) return toast('처방 상세에 약재가 없어요. 카드를 눌러 약재를 입력해 주세요.', true);
+    const ch = o.cheop || 0;
+    const sum = items.reduce((a, i) => a + i.dose, 0);
+    const d = new Date();
+    const w = window.open('', '_blank');
+    if (!w) return toast('팝업이 막혔어요. 브라우저에서 팝업을 허용해 주세요.', true);
+    w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>처방전 ${esc(o.patient)}</title>
+      <style>body{font-family:'Malgun Gothic',sans-serif;margin:24px;color:#111}h1{font-size:22px;text-align:center;margin:0 0 14px}
+      table{width:100%;border-collapse:collapse;margin:8px 0}td,th{border:1px solid #444;padding:6px 8px;font-size:14px}th{background:#eee}
+      .r{text-align:right}.info td{border:1px solid #444}.foot{margin-top:18px;font-size:13px;color:#444}@media print{button{display:none}}</style></head><body>
+      <h1>처 방 전</h1>
+      <table class="info"><tr><th>환자</th><td>${esc(o.patient)}</td><th>회차</th><td>${esc(roundTxt(o) || '-')}</td><th>발행일</th><td>${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}</td></tr>
+        <tr><th>처방명</th><td colspan="3">${esc(o.formula || '개별처방')}</td><th>진단</th><td>${esc(o.diag || '')}</td></tr>
+        ${o.note ? `<tr><th>메모</th><td colspan="5">${esc(o.note)}</td></tr>` : ''}</table>
+      <table><tr><th>No</th><th>약재</th><th class="r">1첩 용량</th><th class="r">${ch ? ch + '첩 총량' : '총량'}</th></tr>
+        ${items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.herb)}</td><td class="r">${i.dose} g</td><td class="r">${ch ? +(i.dose * ch).toFixed(2) + ' g' : ''}</td></tr>`).join('')}
+        <tr><th colspan="2">${items.length}종</th><th class="r">${+sum.toFixed(2)} g</th><th class="r">${ch ? +(sum * ch).toFixed(1) + ' g' : ''}</th></tr></table>
+      <table><tr><th>수량</th><td>${ch || '-'} 첩</td><th>1일</th><td>${o.packsPerDay ?? '-'} 팩</td><th>복용일</th><td>${o.days ?? '-'} 일</td></tr>
+        <tr><th>팩수</th><td>${o.packs ?? '-'} 팩</td><th>1팩 용량</th><td>${o.cc ?? '-'} cc</td><th>받는 방법</th><td>${esc(o.delivery)}</td></tr>
+        <tr><th>복용법</th><td colspan="5">${esc(o.dosage || '')}</td></tr></table>
+      <div class="foot">조제: ${esc(o.assignee || '')} &nbsp; 출력: ${esc(me())}</div>
+      <p><button onclick="print()">인쇄</button></p></body></html>`);
+    w.document.close();
+    setTimeout(() => { try { w.print(); } catch {} }, 300);
+  }
+
   function openDetail(id) {
     const o = S.orders.find((x) => x.id === id);
     if (!o) return;
@@ -875,6 +1153,8 @@
           <label class="f"><span>회차</span><input name="round" type="number" value="${o.round ?? ''}"></label>
           <label class="f"><span>총 회차</span><input name="total" type="number" value="${o.total ?? ''}"></label>
         </div>
+        <label class="f"><span>첩수</span><input name="cheop" type="number" value="${o.cheop ?? ''}"></label>
+        ${rxHTML(o, true)}
         <label class="f"><span>패키지 일수${o.pkgStart ? ` (결제 ${md2(o.pkgStart)} → 종료 ${md2(o.pkgEnd)})` : ''} · 비우면 없음</span><input name="pkgDays" type="number" min="15" max="730" inputmode="numeric" value="${o.pkgDays || ''}"></label>
         <div class="f"><span>구분</span>${segHTML('kind', [['비급여', '비급여'], ['자보', '자보'], ['기타', '기타']], o.kind)}</div>
         <div class="f"><span>받는 방법</span>${segHTML('delivery', [['택배', '택배'], ['직수', '직수'], ['내원', '내원']], o.delivery)}</div>
@@ -895,14 +1175,16 @@
       ${(o.messages || []).length ? `<div class="hist">${[...o.messages].reverse().map((m) => `<div><time>${fmt(m.at)}</time>${esc(m.type)} ${m.ok ? '✅ 보냄' : '❌ ' + esc(m.error)}</div>`).join('')}</div>` : ''}
       <h4 style="margin:18px 0 6px">기록</h4>
       <div class="hist">${[...o.history].reverse().map((h) => `<div><time>${fmt(h.at)}</time><b>${esc(h.by)}</b> ${h.from && h.from !== h.to ? esc(S.statuses[h.from]) + ' → ' : ''}${esc(S.statuses[h.to])}${h.note ? ' · ' + esc(h.note) : ''}</div>`).join('')}</div>
+      <p><button class="ab p" id="print">🖨 처방전 출력</button></p>
       ${['need_rx', 'rx_ready'].includes(o.status) ? '<p><button class="ab w" id="del">잘못 만든 카드 삭제</button></p>' : ''}`, (el) => {
       bindSeg(el);
       const f = el.querySelector('#ef');
+      bindRx(el, f); bindRxScan(el, f);
       f.onsubmit = async (e) => {
         e.preventDefault();
         try {
           await api('PATCH', `/api/herb/orders/${id}`, {
-            version: o.version, patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null,
+            version: o.version, patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null, ...readRx(f),
             kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), location: f.location.value, note: f.note.value,
             pkgDays: Number(f.pkgDays.value) || 0, dosage: f.dosage.value,
             ...(f.tracking ? { tracking: f.tracking.value } : {}),
@@ -911,6 +1193,7 @@
           el.remove(); toast('저장했어요'); load();
         } catch (err) { toast(err.message, true); }
       };
+      el.querySelector('#print').onclick = () => printRx(o);
       bindDose(el, f);
       const cf = el.querySelector('#cf');
       cf.onsubmit = async (e) => {
@@ -933,7 +1216,7 @@
 
   // ---------- 이벤트 ----------
   document.addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-follow],[data-track],[data-pcontact],[data-again],[data-photo]');
+    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-follow],[data-track],[data-pcontact],[data-again],[data-photo],[data-hin],[data-hset],[data-hmin]');
     if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) { tab = t.dataset.tab; render(); return; }
@@ -945,6 +1228,16 @@
     if (t.dataset.follow) return follow(t.dataset.follow, t.dataset.p);
     if (t.dataset.move) return move(t.dataset.move, t.dataset.to);
     if (t.dataset.open) return openDetail(t.dataset.open);
+    const hid = t.dataset.hin || t.dataset.hset || t.dataset.hmin;
+    if (hid) {
+      const h = S.herbs.find((x) => x.id === hid);
+      let body;
+      if (t.dataset.hin) { const v = prompt(`${h.name} 입고량 (${h.unit})`); if (!v) return; body = { delta: Number(v), reason: '입고' }; }
+      else if (t.dataset.hset) { const v = prompt(`${h.name} 직접 잰 재고 (${h.unit})`, h.qty); if (v === null || v === '') return; body = { qty: Number(v) }; }
+      else { const v = prompt(`${h.name} 적정재고 (${h.unit})`, h.proper || ''); if (v === null) return; body = { proper: Number(v) || 0 }; }
+      try { await api('PATCH', `/api/herb/herbs/${h.id}`, body); load(); } catch (err) { toast(err.message, true); }
+      return;
+    }
     const sid = t.dataset.stock || t.dataset.stockset || t.dataset.stockin || t.dataset.stockmin;
     if (sid) {
       const s = S.stock.find((x) => x.id === sid);
@@ -959,6 +1252,16 @@
     switch (t.dataset.a) {
       case 'whoami': localStorage.removeItem(LS.me); render(); break;
       case 'new': openNew(); break;
+      case 'reportview': {
+        try { const r = await api('GET', '/api/herb/report'); const bx = $app.querySelector('#reportbox'); bx.style.display = 'block'; bx.textContent = r.text + (r.telegram ? `\n\n(매일 ${r.hour}시 자동 전송)` : '\n\n⚠ 텔레그램이 설정되지 않아 자동 전송이 꺼져 있어요.'); }
+        catch (err) { toast(err.message, true); }
+        break;
+      }
+      case 'reportsend': {
+        try { await api('POST', '/api/herb/report'); toast('텔레그램으로 보냈어요'); } catch (err) { toast(err.message, true); }
+        break;
+      }
+      case 'togglerc': showRecipes = !showRecipes; render(); break;
       case 'pushon': pushOn(); break;
       case 'pushoff': { const sub = await mySub(); if (sub) { await api('POST', '/api/herb/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); } toast('알림을 껐어요'); await load(); pushStatus(); break; }
       case 'pushtest': { const sub = await mySub(); try { await api('POST', '/api/herb/push/test', { endpoint: sub.endpoint }); toast('보냈어요. 잠시 후 알림이 와요'); } catch (e) { toast(e.message, true); } break; }

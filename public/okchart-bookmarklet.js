@@ -50,8 +50,15 @@
   re = /([가-힣]{1,10}(?:탕|산|환|음|단))(?![가-힣])/g;
   while ((m = re.exec(text))) if (!STOP.test(m[1])) add(formulas, m[1]);
 
+  /* 약재 구성: "숙지황 4g 천궁 4g ..." 처럼 약재+용량이 3개 이상 이어진 줄 중 가장 긴 것 */
+  var items = [];
+  text.split('\n').forEach(function (ln) {
+    var got = [], mm, r2 = /([가-힣()]{1,12})\s*([\d.]+)\s*g/g;
+    while ((mm = r2.exec(ln))) got.push({ herb: mm[1], dose: Number(mm[2]) });
+    if (got.length >= 3 && got.length > items.length) items = got;
+  });
   var chart = (/(차트번호|챠트번호|차트\s*No\.?|등록번호)\s*[:：]?\s*(\d{2,10})/.exec(text) || [])[2] || '';
-  var data = { patients: patients.slice(0, 8), formulas: formulas.slice(0, 12), chartNo: chart };
+  var data = { patients: patients.slice(0, 8), formulas: formulas.slice(0, 12), chartNo: chart, items: items.slice(0, 40) };
   var url = APP + '/herb#new=' + encodeURIComponent(JSON.stringify(data));
   var w = window.open(url, 'herbapp');
   if (!w) location.href = url;

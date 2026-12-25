@@ -167,7 +167,7 @@
           <div class="me">지금 사용자: <b>${esc(me())}</b> · <a href="#" data-a="whoami">바꾸기</a></div>
         </div>
         <div class="htabs">
-          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['herbs', '약재·처방'], ['settings', '설정']]
+          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['overview', '📊 현황'], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['herbs', '약재·처방'], ['settings', '설정']]
             .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
         </div>
         <div id="body"></div>
@@ -181,6 +181,7 @@
     if (tab === 'stock') body.innerHTML = stockHTML();
     if (tab === 'herbs') { body.innerHTML = herbsHTML(); bindHerbs(body); }
     if (tab === 'patients') body.innerHTML = patientsHTML();
+    if (tab === 'overview') body.innerHTML = overviewHTML();
     if (tab === 'naver') body.replaceChildren(window.HerbNaver.el());
     if (tab === 'settings') body.innerHTML = settingsHTML();
     if (tab === 'settings') pushStatus();
@@ -473,9 +474,12 @@
         ${x.c.phone ? `<span class="badge">📱 ${esc(maskPhone(x.c.phone))}</span>` : '<span class="badge">📵 연락처 없음</span>'}
         ${x.c.adConsent ? '<span class="badge">이벤트 동의</span>' : ''}</div>
       <div class="meta">${esc(x.formulas.join(', ') || '처방 미기재')}${(() => { const pk = [...x.list].reverse().find((o) => o.pkgDays); return pk ? ` · 🗓 ${pk.pkgDays}일 (~${md2(pk.pkgEnd)})` : ''; })()} · 카드 ${x.list.length}장${x.last ? ` · 마지막 발송 ${fmt(x.last.sentAt)}` : ''}</div>
-      <div class="acts"><button class="ab" data-pcontact="${esc(x.name)}">연락처·동의</button>${x.done ? `<button class="ab" data-again="${esc(x.name)}">재처방 카드 만들기</button>` : ''}</div>
+      ${profileLine(x.name)}
+      <div class="acts"><button class="ab p" data-profile="${esc(x.name)}">📋 한눈에 보기</button><button class="ab" data-pcontact="${esc(x.name)}">연락처·동의</button>${x.done ? `<button class="ab" data-again="${esc(x.name)}">재처방 카드 만들기</button>` : ''}</div>
     </div>`;
+    const quiet = active.filter((x) => quietDays(x.name) != null);
     return `<input class="search" type="search" placeholder="환자 이름 검색">
+      ${quiet.length ? `<div class="warnbox">📵 <b>${S.noContactDays || 7}일 넘게 연락 기록이 없는 환자 ${quiet.length}명</b>: ${quiet.map((x) => `<a href="#" data-profile="${esc(x.name)}">${esc(x.name)} (${quietDays(x.name)}일)</a>`).join(' · ')}<br><small>카톡방 캡처를 올리거나 직접 기록을 남기면 사라져요.</small></div>` : ''}
       <div class="rule"><b>${quarter()} 이벤트 안내 대상</b>: 진행이 끝났고 <b>이벤트 수신 동의</b>를 받은 환자 <b>${ev.length}명</b>
         <br>이벤트·할인 안내는 광고라서 <b>이벤트 수신 동의</b>를 따로 받은 환자에게만 보낼 수 있어요. 문구는 의료광고 심의 기준을 지켜야 해요.
         <p style="margin:8px 0 0"><button class="ab p" data-a="evcsv" ${ev.length ? '' : 'disabled'}>⬇ 대상 명단 받기 (솔라피 대량발송용)</button></p></div>
@@ -500,6 +504,163 @@
         catch (err) { toast(err.message, true); }
       };
     });
+  }
+
+  // ---------- 환자 한눈에 보기 (주소·결제·치료내용·진행·카톡 소식) ----------
+  const prof = (n) => (S.profiles && S.profiles[n]) || {};
+  const won = (a) => (a ? Number(a).toLocaleString('ko-KR') + '원' : '');
+  const daysAgo = (d) => (d ? Math.round((Date.parse(S.today) - Date.parse(d)) / 86400000) : null);
+  // 진행 중 환자의 마지막 연락이 기준일을 넘었으면 지난 일수, 아니면 null
+  function quietDays(n) {
+    const first = S.orders.filter((o) => o.patient === n).map((o) => (o.createdAt || '').slice(0, 10)).sort()[0];
+    const d = daysAgo(prof(n).lastContact || first);
+    return d != null && d > (S.noContactDays || 7) ? d : null;
+  }
+  function profileLine(n) {
+    const pf = prof(n), last = (pf.log || [])[pf.log ? pf.log.length - 1 : 0];
+    const bits = [pf.amount ? `💳 ${won(pf.amount)}${pf.payDate ? ` (${md2(pf.payDate)})` : ''}` : '', pf.address ? `🏠 ${esc(pf.address.slice(0, 18))}${pf.address.length > 18 ? '…' : ''}` : '',
+      pf.lastContact ? `💬 마지막 연락 ${md2(pf.lastContact)} (${daysAgo(pf.lastContact)}일 전)` : ''].filter(Boolean);
+    return (bits.length ? `<div class="meta">${bits.join(' · ')}</div>` : '') + (last ? `<div class="meta">${last.action ? '⚠ ' : ''}${esc(md2(last.date))} ${esc(last.text)}</div>` : '');
+  }
+  function progressOf(n) {
+    const list = S.orders.filter((o) => o.patient === n).sort((a, b) => (a.round || 0) - (b.round || 0) || a.createdAt.localeCompare(b.createdAt));
+    const total = Math.max(0, ...list.map((o) => o.total || 0));
+    const sent = list.filter((o) => o.status === 'sent');
+    const pk = [...list].reverse().find((o) => o.pkgDays);
+    return { list, total, sent: sent.length, pk };
+  }
+  function openProfile(name) {
+    const pf = prof(name), c = contact(name), g = progressOf(name);
+    const pct = g.total ? Math.min(100, Math.round((g.sent / g.total) * 100)) : 0;
+    const stLine = (o) => `<div class="hist-row"><b>${esc(roundTxt(o) || '회차?')}</b> ${esc(o.formula || '')} — <b>${esc(S.statuses[o.status])}</b>
+      ${o.sentAt ? ` · 발송 ${fmt(o.sentAt)}` : o.dueDate && ['need_rx', 'rx_ready'].includes(o.status) ? ` · 조제 예정 ${md2(o.dueDate)}` : ''}
+      ${o.delivery === '택배' ? (o.tracking ? ` · 📦 <a href="${esc((S.trackUrl || '') + o.tracking)}" target="_blank" rel="noopener">${esc(o.tracking)} 배송조회</a>` : ' · 📦 송장 없음') : ` · ${esc(o.delivery)}`}
+      <button class="ab" data-open="${o.id}" style="min-height:30px;padding:2px 10px">카드</button></div>`;
+    const logRow = (l) => `<div><time>${esc(md2(l.date))}</time> <span class="badge">${esc(l.kind)}</span> ${l.action ? '⚠ ' : ''}${esc(l.text)} <small style="color:var(--mut)">${esc(l.source)}·${esc(l.by)}</small> <a href="#" data-rmlog="${esc(l.id)}" style="color:var(--mut)">지우기</a></div>`;
+    sheet(`<h3>📋 ${esc(name)}</h3>
+      <div class="rule">
+        <b>진행</b> ${g.total ? `${g.total}회 중 <b>${g.sent}회 발송</b>` : `발송 ${g.sent}회`}${g.pk ? ` · 🗓 ${g.pk.pkgDays}일 패키지 (${md2(g.pk.pkgStart)}~${md2(g.pk.pkgEnd)})` : ''}
+        ${g.total ? `<div style="background:#e5ebe8;border-radius:8px;height:12px;margin:8px 0"><div style="width:${pct}%;background:var(--g,#2f6f5e);height:12px;border-radius:8px"></div></div>` : ''}
+        <div style="margin-top:6px;line-height:1.9">${g.list.map(stLine).join('') || '<span class="empty">카드 없음</span>'}</div>
+      </div>
+      <div class="rule"><b>💬 카톡방 소식</b>${pf.lastContact ? ` · 마지막 연락 <b>${md2(pf.lastContact)}</b> (${daysAgo(pf.lastContact)}일 전)` : ' · 연락 기록 없음'}
+        ${pf.chatUrl ? ` · <a href="${esc(pf.chatUrl)}" target="_blank" rel="noopener">카톡방 열기</a>` : ''}
+        ${pf.summary ? `<p style="margin:6px 0">📝 ${esc(pf.summary)}</p>` : ''}
+        <p style="margin:8px 0 4px"><label class="ab p" style="display:inline-block;cursor:pointer">📷 카톡방 캡처 올리기 (여러 장)<input type="file" accept="image/*" multiple id="chatimg" hidden></label>
+        <label class="ab" style="display:inline-block;cursor:pointer">📄 대화 내보내기 파일<input type="file" accept=".txt,.csv,text/plain" id="chattxt" hidden></label></p>
+        <div id="chatmsg"></div>
+        <form id="lg" class="two" style="align-items:end;margin-top:6px">
+          <label class="f"><span>직접 기록</span><input name="text" placeholder="예: 통화함, 약 잘 받았다고 함"></label>
+          <label class="f"><span>날짜</span><input name="date" type="date" value="${esc(S.today)}"></label>
+          <label class="f" style="display:flex;gap:6px;align-items:center"><input type="checkbox" name="contacted" style="width:auto" checked> 환자와 연락됨</label>
+          <button class="ab">기록 추가</button>
+        </form>
+        <div class="hist" style="margin-top:8px">${[...(pf.log || [])].reverse().map(logRow).join('') || '<div class="empty">아직 소식이 없어요</div>'}</div>
+      </div>
+      <form id="pf">
+        <h3 style="margin:14px 0 6px">환자 정보</h3>
+        <div class="meta" style="margin-bottom:6px">📱 ${esc(c.phone || '연락처 없음')} <a href="#" data-pcontact="${esc(name)}">바꾸기</a></div>
+        ${S.photoRead ? `<p><label class="ab" style="display:inline-block;cursor:pointer">📷 스샷으로 한번에 입력 (여러 장)<input type="file" accept="image/*" multiple id="pfphoto" hidden></label></p><div id="pfmsg"></div>` : ''}
+        <label class="f"><span>주소</span><input name="address" value="${esc(pf.address || '')}"></label>
+        <div class="two">
+          <label class="f"><span>결제액 (원)</span><input name="amount" inputmode="numeric" value="${esc(pf.amount || '')}"></label>
+          <label class="f"><span>결제일</span><input name="payDate" type="date" value="${esc(pf.payDate || '')}"></label>
+        </div>
+        <label class="f"><span>치료 내용</span><textarea name="treatment" rows="3">${esc(pf.treatment || '')}</textarea></label>
+        <label class="f"><span>카톡방 링크</span><input name="chatUrl" type="url" placeholder="https://open.kakao.com/..." value="${esc(pf.chatUrl || '')}"></label>
+        <div class="okrow"><button type="button" class="ab" data-close>닫기</button><button class="ab p">저장</button></div>
+      </form>`, (el) => {
+      const reopen = async (msg) => { el.remove(); await load(); openProfile(name); if (msg) toast(msg); };
+      const f = el.querySelector('#pf');
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        try { await api('POST', '/api/herb/profile', { patient: name, address: f.address.value, amount: f.amount.value, payDate: f.payDate.value, treatment: f.treatment.value, chatUrl: f.chatUrl.value }); reopen('저장했어요'); }
+        catch (err) { toast(err.message, true); }
+      };
+      const lg = el.querySelector('#lg');
+      lg.onsubmit = async (e) => {
+        e.preventDefault(); if (!lg.text.value.trim()) return;
+        try { await api('POST', '/api/herb/profile', { patient: name, logText: lg.text.value, logDate: lg.date.value, logKind: '연락', contacted: lg.contacted.checked }); reopen('기록했어요'); }
+        catch (err) { toast(err.message, true); }
+      };
+      el.querySelectorAll('[data-rmlog]').forEach((a) => (a.onclick = async (e) => {
+        e.preventDefault(); if (!confirm('이 기록을 지울까요?')) return;
+        try { await api('POST', '/api/herb/profile', { patient: name, removeLog: a.dataset.rmlog }); reopen(); } catch (err) { toast(err.message, true); }
+      }));
+      const msg = el.querySelector('#chatmsg');
+      const sendChat = async (body) => {
+        msg.innerHTML = '<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 대화 읽는 중… (10~30초)</div>';
+        try { const r = await api('POST', '/api/herb/chat', { patient: name, ...body }); reopen(r.added ? `새 소식 ${r.added}개 기록했어요` : '새로운 소식은 없었어요'); }
+        catch (err) { msg.innerHTML = `<div class="warnbox">${esc(err.message)}</div>`; }
+      };
+      el.querySelector('#chatimg').onchange = async (e) => {
+        const files = [...e.target.files].slice(0, 10); if (!files.length) return;
+        sendChat({ images: await Promise.all(files.map((x) => shrink(x, 1800))) });
+      };
+      el.querySelector('#chattxt').onchange = async (e) => { const file = e.target.files[0]; if (file) sendChat({ text: await file.text() }); };
+      const pfp = el.querySelector('#pfphoto');
+      if (pfp) pfp.onchange = async () => {
+        const files = [...pfp.files].slice(0, 8); if (!files.length) return;
+        const m2 = el.querySelector('#pfmsg');
+        m2.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 ${files.length}장 읽는 중… (10~30초)</div>`;
+        try {
+          const d = await api('POST', '/api/herb/scan', { images: await Promise.all(files.map((x) => shrink(x))) });
+          // 읽은 내용으로 바로 저장 (비어 있는 값은 기존 값 유지)
+          const body = { patient: name };
+          if (d.address) body.address = d.address; if (d.amount) body.amount = d.amount; if (d.payDate) body.payDate = d.payDate;
+          if (d.treatment) body.treatment = f.treatment.value && !f.treatment.value.includes(d.treatment) ? f.treatment.value + '\n' + d.treatment : d.treatment;
+          if (d.phone && !c.phone) await api('POST', '/api/herb/contact', { patient: name, phone: d.phone });
+          if (Object.keys(body).length === 1 && !d.phone) { m2.innerHTML = '<div class="warnbox">스샷에서 주소·결제·치료내용을 찾지 못했어요.</div>'; pfp.value = ''; return; }
+          await api('POST', '/api/herb/profile', body);
+          reopen('스샷 내용을 저장했어요. 틀린 곳은 고쳐서 저장하세요');
+        } catch (err) { m2.innerHTML = `<div class="warnbox">${esc(err.message)}</div>`; }
+        pfp.value = '';
+      };
+    });
+  }
+
+  // ---------- 📊 현황: 진행 중 환자 전체의 진행·배송·연락·카톡 발송을 한 화면에 ----------
+  function kakaoOf(n, list) {
+    const out = [];
+    for (const o of list) for (const m of o.messages || []) out.push({ at: m.at, type: m.type + (o.round ? ` ${o.round}회` : ''), ok: m.ok, error: m.error });
+    const fu = (S.followups || []).find((x) => x.patient === n);
+    if (fu && fu.kakaoAt) out.push({ at: fu.kakaoAt, type: '15일 안부', ok: true, error: '' });
+    if (fu && fu.survey && fu.survey.answeredAt) out.push({ at: fu.survey.answeredAt, type: fu.survey.alert ? '설문 응답 ⚠' : '설문 응답', ok: !fu.survey.alert, error: fu.survey.alert ? '연락 필요' : '', reply: true });
+    return out.sort((a, b) => a.at.localeCompare(b.at));
+  }
+  function overviewHTML() {
+    const rows = patientList().filter((x) => !x.done && (!q || x.name.includes(q))).map((x) => {
+      const g = progressOf(x.name), pf = prof(x.name);
+      const cur = g.list.find((o) => OPEN_ST.includes(o.status));
+      const kakao = kakaoOf(x.name, g.list);
+      const fail = kakao.filter((k) => !k.ok && k.error !== '알림톡 미설정');
+      const quiet = quietDays(x.name);
+      const lastLog = (pf.log || []).slice(-1)[0];
+      const alert = fail.length || quiet != null || (lastLog && lastLog.action) || (cur && cur.status === 'recall');
+      return { x, g, pf, cur, kakao, fail, quiet, lastLog, alert };
+    }).sort((a, b) => (b.alert ? 1 : 0) - (a.alert ? 1 : 0) || a.x.name.localeCompare(b.x.name));
+    const nKakaoFail = rows.filter((r) => r.fail.length).length, nQuiet = rows.filter((r) => r.quiet != null).length;
+    const nShip = rows.filter((r) => r.cur && needTrack(r.cur)).length;
+    const chip = (k) => `<span class="badge" title="${esc(k.error || '')}" style="${k.ok ? '' : 'background:#fde8e6;color:#b3261e'}">${k.ok ? '✅' : '❌'} ${esc(k.type)} ${esc(md2((k.at || '').slice(0, 10)))}${k.ok ? '' : ` (${esc(k.error)})`}</span>`;
+    const row = (r) => {
+      const pct = r.g.total ? Math.min(100, Math.round((r.g.sent / r.g.total) * 100)) : 0;
+      return `<div class="hcard ${r.alert ? 'recall' : 'rx_ready'}" style="cursor:pointer" data-profile="${esc(r.x.name)}">
+        <div><b class="nm">${esc(r.x.name)}</b> <span class="rd">${r.g.total ? `${r.g.sent}/${r.g.total}회 발송` : `발송 ${r.g.sent}회`}</span>
+          ${r.pf.amount ? `<span class="badge">💳 ${won(r.pf.amount)}</span>` : ''}</div>
+        ${r.g.total ? `<div style="background:#e5ebe8;border-radius:6px;height:8px;margin:6px 0"><div style="width:${pct}%;background:var(--g,#2f6f5e);height:8px;border-radius:6px"></div></div>` : ''}
+        <div class="meta">${r.cur ? `지금: <b>${esc(roundTxt(r.cur))} ${esc(S.statuses[r.cur.status])}</b>${r.cur.dueDate && ['need_rx', 'rx_ready'].includes(r.cur.status) ? ` (조제 예정 ${md2(r.cur.dueDate)})` : ''}${needTrack(r.cur) ? ' · 📦 로젠 접수 필요' : ''}` : '진행 중 카드 없음 (다음 회차 대기)'}
+          ${(() => { const s2 = [...r.g.list].reverse().find((o) => o.status === 'sent'); return s2 ? ` · 마지막 발송 ${fmt(s2.sentAt)}${s2.tracking ? ` 📦${esc(s2.tracking.slice(-4))}` : ''}` : ''; })()}</div>
+        <div class="meta">${r.pf.lastContact ? `💬 마지막 연락 ${md2(r.pf.lastContact)} (${daysAgo(r.pf.lastContact)}일 전)` : '💬 연락 기록 없음'}${r.quiet != null ? ` · <b style="color:#b3261e">📵 ${r.quiet}일째 연락 없음</b>` : ''}</div>
+        ${r.lastLog ? `<div class="meta">${r.lastLog.action ? '⚠ ' : ''}${esc(md2(r.lastLog.date))} ${esc(r.lastLog.text)}</div>` : ''}
+        <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">${r.kakao.length ? r.kakao.slice(-6).map(chip).join('') : '<span class="badge">카톡 발송 기록 없음</span>'}</div>
+      </div>`;
+    };
+    return `<input class="search" type="search" placeholder="환자 이름 검색">
+      <div class="rule"><b>진행 중 ${rows.length}명</b> · 확인 필요 <b>${rows.filter((r) => r.alert).length}명</b>
+        <br>❌ 카톡 안 간 환자 ${nKakaoFail}명 · 📵 ${S.noContactDays || 7}일 넘게 연락 없음 ${nQuiet}명 · 📦 로젠 접수 대기 ${nShip}건
+        ${S.alimtalk ? '' : '<br><small>알림톡(솔라피)이 설정되지 않아 자동 카톡은 나가지 않아요.</small>'}
+        <br><small>카톡 칸: ✅ 보냄 / ❌ 못 보냄(이유). 시작인사·발송안내·조제사진·15일 안부·설문 응답이 시간순으로 나와요. 누르면 환자 한눈에 보기.</small></div>
+      ${rows.map(row).join('') || '<div class="empty">진행 중인 환자가 없어요</div>'}`;
   }
 
   // ---------- 푸시 알림 ----------
@@ -890,7 +1051,7 @@
   function openNew(pre = {}) {
     const chips = (name, list) => (list && list.length > 1 ? `<div class="seg cand" data-cand="${name}">${list.slice(0, 8).map((v) => `<button type="button">${esc(v)}</button>`).join('')}</div>` : '');
     sheet(`<h3>새 한약 카드</h3>
-      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 차트 스샷·처방전 사진으로 채우기 (약재까지)<input type="file" accept="image/*" id="photo" hidden></label></p><div id="photomsg"></div>` : ''}
+      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 스샷으로 한번에 채우기 (여러 장 선택)<input type="file" accept="image/*" multiple id="photo" hidden></label></p><p style="margin:-4px 0 8px;color:var(--mut);font-size:14px">차트·처방전·결제 내역·주소 메시지 스샷을 한꺼번에 고르면 이름·처방·약재·연락처·주소·결제·치료내용을 모두 채워요.</p><div id="photomsg"></div>` : ''}
       ${pre.fromChart ? '<div class="warnbox" style="background:var(--gl);color:var(--gd)">차트 화면에서 읽어 왔어요. <b>이름·처방이 맞는지 확인</b>하고, 후보가 여러 개면 맞는 것을 눌러 주세요.</div>' : ''}
       <form id="nf">
         <label class="f"><span>환자 이름 *</span><input name="patient" required autocomplete="off" value="${esc(pre.patient || '')}"></label>${chips('patient', pre.patients)}
@@ -914,6 +1075,13 @@
         <label class="f"><span>휴대폰 번호 (알림톡용 · 선택)</span><input name="phone" type="tel" placeholder="01012345678"></label>
         <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="consent" style="width:auto"> 알림톡 수신 동의 받음</label>
         <label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="adConsent" style="width:auto"> 이벤트·할인 안내(광고) 수신 동의 받음</label>
+        <label class="f"><span>주소</span><input name="address" autocomplete="off"></label>
+        <div class="two">
+          <label class="f"><span>결제액 (원)</span><input name="amount" inputmode="numeric"></label>
+          <label class="f"><span>결제일</span><input name="payDate" type="date"></label>
+        </div>
+        <label class="f"><span>치료 내용</span><textarea name="treatment" rows="2" placeholder="증상·치료 목적"></textarea></label>
+        <label class="f"><span>카톡방 링크 (선택)</span><input name="chatUrl" type="url" placeholder="https://open.kakao.com/..."></label>
         <label class="f"><span>메모</span><textarea name="note" rows="2" placeholder="예: 전화로 지을 예정, 처방전 있는지 확인">${esc(pre.note || '')}</textarea></label>
         <div class="err" id="ne"></div>
         <div class="okrow"><button type="button" class="ab" data-close>취소</button><button class="ab p">만들기</button></div>
@@ -943,6 +1111,7 @@
         if (!f.formula.value && past.formula) f.formula.value = past.formula;
         const setSeg = (n, v) => el.querySelectorAll(`[data-seg="${n}"] button`).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
         setSeg('delivery', past.delivery); setSeg('kind', past.kind);
+        const pf = prof(nm); for (const k of ['address', 'amount', 'payDate', 'treatment', 'chatUrl']) if (pf[k] && !f[k].value) f[k].value = pf[k];
         const c = contact(nm); if (c.phone && !f.phone.value) f.phone.value = c.phone; if (c.consent) f.consent.checked = true; if (c.adConsent) f.adConsent.checked = true;
       };
       const pkgApply = () => {
@@ -975,13 +1144,14 @@
       f.patient.addEventListener('change', fillNext);
       const ph = el.querySelector('#photo');
       if (ph) ph.onchange = async () => {
-        const file = ph.files[0]; if (!file) return;
+        const files = [...ph.files].slice(0, 8); if (!files.length) return;
         const msg = el.querySelector('#photomsg');
-        msg.innerHTML = '<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 읽는 중… (5~15초)</div>';
+        msg.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 ${files.length}장 읽는 중… (10~30초)</div>`;
         try {
-          const d = await api('POST', '/api/herb/scan', { image: await shrink(file) });
+          const d = await api('POST', '/api/herb/scan', { images: await Promise.all(files.map((x) => shrink(x))) });
           const set = (k, v) => { if (v) f[k].value = v; };
           set('patient', d.patient); set('formula', d.formula); set('round', d.round); set('total', d.total); set('phone', d.phone);
+          set('address', d.address); set('amount', d.amount); set('payDate', d.payDate); set('treatment', d.treatment);
           if (d.chartNo && !f.note.value.includes(d.chartNo)) f.note.value = [f.note.value, `차트번호 ${d.chartNo}`, d.memo].filter(Boolean).join(' / ');
           else if (d.memo) f.note.value = [f.note.value, d.memo].filter(Boolean).join(' / ');
           if (d.delivery) el.querySelectorAll('[data-seg="delivery"] button').forEach((b) => b.classList.toggle('on', b.dataset.v === d.delivery));
@@ -1001,6 +1171,7 @@
           patient: f.patient.value, formula: f.formula.value, round: f.round.value || null, total: f.total.value || null, cheop: f.cheop.value || null, ...readRx(f),
           hasRx: segVal(el, 'rx') === '1', kind: segVal(el, 'kind'), delivery: segVal(el, 'delivery'), note: f.note.value,
           phone: f.phone.value, consent: f.consent.checked, adConsent: f.adConsent.checked, pkgDays: Number(f.pkgDays.value) || 0, dosage: f.dosage.value,
+          address: f.address.value, amount: f.amount.value, payDate: f.payDate.value, treatment: f.treatment.value, chatUrl: f.chatUrl.value,
         };
         try {
           const r = await api('POST', '/api/herb/orders', body);
@@ -1143,7 +1314,7 @@
   function openDetail(id) {
     const o = S.orders.find((x) => x.id === id);
     if (!o) return;
-    sheet(`<h3>${esc(o.patient)} <span class="badge">${esc(S.statuses[o.status])}</span></h3>
+    sheet(`<h3>${esc(o.patient)} <span class="badge">${esc(S.statuses[o.status])}</span> <button type="button" class="ab" data-profile="${esc(o.patient)}" style="min-height:32px">📋 한눈에 보기</button></h3>
       <form id="ef">
         <div class="two">
           <label class="f"><span>환자 이름</span><input name="patient" value="${esc(o.patient)}"></label>
@@ -1216,13 +1387,14 @@
 
   // ---------- 이벤트 ----------
   document.addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-follow],[data-track],[data-pcontact],[data-again],[data-photo],[data-hin],[data-hset],[data-hmin]');
+    const t = e.target.closest('[data-tab],[data-a],[data-move],[data-open],[data-me],[data-stock],[data-stockset],[data-stockin],[data-stockmin],[data-follow],[data-track],[data-pcontact],[data-again],[data-photo],[data-hin],[data-hset],[data-hmin],[data-profile]');
     if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) { tab = t.dataset.tab; render(); return; }
     if (t.dataset.me) { localStorage.setItem(LS.me, t.dataset.me); render(); openPending(); return; }
     if (t.dataset.photo) return openPhoto(t.dataset.photo);
     if (t.dataset.pcontact) return openContact(t.dataset.pcontact);
+    if (t.dataset.profile) { document.querySelectorAll('.sheet').forEach((x) => x.remove()); return openProfile(t.dataset.profile); }
     if (t.dataset.again) { tab = 'board'; render(); openNew(); const f = document.querySelector('#nf'); f.patient.value = t.dataset.again; f.round.value = 1; f.patient.dispatchEvent(new Event('input')); f.patient.dispatchEvent(new Event('change')); return; }
     if (t.dataset.track) { document.querySelectorAll('.sheet').forEach((x) => x.remove()); return openTrack(t.dataset.track); }
     if (t.dataset.follow) return follow(t.dataset.follow, t.dataset.p);

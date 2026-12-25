@@ -708,10 +708,12 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (req.method === 'POST' && p === '/api/herb/scan') {
       if (needActor()) return;
       if (limited(ip, 'herbscan', 60, 3600 * 1000)) return send(res, 429, { error: '사진 읽기가 너무 많아요. 잠시 후 다시 해주세요.' });
-      const b = await readBody(req, 8_000_000);
-      const img = typeof b.image === 'string' ? b.image.replace(/^data:image\/\w+;base64,/, '') : '';
-      if (!img || !/^[A-Za-z0-9+/=]+$/.test(img.slice(0, 200))) return send(res, 400, { error: '사진이 없어요.' });
-      const r = await photoRead.read(img);
+      const b = await readBody(req, 30_000_000);
+      const imgs = (Array.isArray(b.images) ? b.images : [b.image]).slice(0, 8)
+        .map((x) => (typeof x === 'string' ? x.replace(/^data:image\/\w+;base64,/, '') : ''))
+        .filter((x) => x && /^[A-Za-z0-9+/=]+$/.test(x.slice(0, 200)));
+      if (!imgs.length) return send(res, 400, { error: '사진이 없어요.' });
+      const r = await photoRead.read(imgs);
       if (!r.ok) return send(res, 422, { error: r.error });
       const d = r.data;
       const NOTNAME = /^(이름|성명|환자|환자명|처방|처방명|처방전|차트|진료|접수|수납|내원|예약|택배|직수|원장|담당|메모|한약|탕약|회차|총회차)$/;

@@ -167,7 +167,7 @@
           <div class="me">지금 사용자: <b>${esc(me())}</b> · <a href="#" data-a="whoami">바꾸기</a></div>
         </div>
         <div class="htabs">
-          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['herbs', '약재·처방'], ['settings', '설정']]
+          ${[['alarm', `⏰ 15일 알람${dueCount() ? ` (${dueCount()})` : ''}`], ['overview', '📊 현황'], ['board', `진행판`], ['patients', '환자'], ['today', '오늘 요약(단톡용)'], ['stock', '상비 재고'], ['naver', `🗨 네이버 답글${window.HerbNaver && window.HerbNaver.pending() ? ` (${window.HerbNaver.pending()})` : ''}`], ['herbs', '약재·처방'], ['settings', '설정']]
             .map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
         </div>
         <div id="body"></div>
@@ -181,6 +181,7 @@
     if (tab === 'stock') body.innerHTML = stockHTML();
     if (tab === 'herbs') { body.innerHTML = herbsHTML(); bindHerbs(body); }
     if (tab === 'patients') body.innerHTML = patientsHTML();
+    if (tab === 'overview') body.innerHTML = overviewHTML();
     if (tab === 'naver') body.replaceChildren(window.HerbNaver.el());
     if (tab === 'settings') body.innerHTML = settingsHTML();
     if (tab === 'settings') pushStatus();
@@ -559,7 +560,7 @@
       <form id="pf">
         <h3 style="margin:14px 0 6px">환자 정보</h3>
         <div class="meta" style="margin-bottom:6px">📱 ${esc(c.phone || '연락처 없음')} <a href="#" data-pcontact="${esc(name)}">바꾸기</a></div>
-        ${S.photoRead ? `<p><label class="ab" style="display:inline-block;cursor:pointer">📷 결제·차트 스샷으로 채우기<input type="file" accept="image/*" id="pfphoto" hidden></label></p><div id="pfmsg"></div>` : ''}
+        ${S.photoRead ? `<p><label class="ab" style="display:inline-block;cursor:pointer">📷 스샷으로 한번에 입력 (여러 장)<input type="file" accept="image/*" multiple id="pfphoto" hidden></label></p><div id="pfmsg"></div>` : ''}
         <label class="f"><span>주소</span><input name="address" value="${esc(pf.address || '')}"></label>
         <div class="two">
           <label class="f"><span>결제액 (원)</span><input name="amount" inputmode="numeric" value="${esc(pf.amount || '')}"></label>
@@ -599,18 +600,67 @@
       el.querySelector('#chattxt').onchange = async (e) => { const file = e.target.files[0]; if (file) sendChat({ text: await file.text() }); };
       const pfp = el.querySelector('#pfphoto');
       if (pfp) pfp.onchange = async () => {
-        const file = pfp.files[0]; if (!file) return;
+        const files = [...pfp.files].slice(0, 8); if (!files.length) return;
         const m2 = el.querySelector('#pfmsg');
-        m2.innerHTML = '<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 읽는 중…</div>';
+        m2.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 ${files.length}장 읽는 중… (10~30초)</div>`;
         try {
-          const d = await api('POST', '/api/herb/scan', { image: await shrink(file) });
-          if (d.address) f.address.value = d.address; if (d.amount) f.amount.value = d.amount; if (d.payDate) f.payDate.value = d.payDate;
-          if (d.treatment) f.treatment.value = f.treatment.value ? f.treatment.value + '\n' + d.treatment : d.treatment;
-          m2.innerHTML = '<div class="warnbox" style="background:var(--gl);color:var(--gd)">읽었어요. 맞는지 확인하고 <b>저장</b>을 누르세요.</div>';
+          const d = await api('POST', '/api/herb/scan', { images: await Promise.all(files.map((x) => shrink(x))) });
+          // 읽은 내용으로 바로 저장 (비어 있는 값은 기존 값 유지)
+          const body = { patient: name };
+          if (d.address) body.address = d.address; if (d.amount) body.amount = d.amount; if (d.payDate) body.payDate = d.payDate;
+          if (d.treatment) body.treatment = f.treatment.value && !f.treatment.value.includes(d.treatment) ? f.treatment.value + '\n' + d.treatment : d.treatment;
+          if (d.phone && !c.phone) await api('POST', '/api/herb/contact', { patient: name, phone: d.phone });
+          if (Object.keys(body).length === 1 && !d.phone) { m2.innerHTML = '<div class="warnbox">스샷에서 주소·결제·치료내용을 찾지 못했어요.</div>'; pfp.value = ''; return; }
+          await api('POST', '/api/herb/profile', body);
+          reopen('스샷 내용을 저장했어요. 틀린 곳은 고쳐서 저장하세요');
         } catch (err) { m2.innerHTML = `<div class="warnbox">${esc(err.message)}</div>`; }
         pfp.value = '';
       };
     });
+  }
+
+  // ---------- 📊 현황: 진행 중 환자 전체의 진행·배송·연락·카톡 발송을 한 화면에 ----------
+  function kakaoOf(n, list) {
+    const out = [];
+    for (const o of list) for (const m of o.messages || []) out.push({ at: m.at, type: m.type + (o.round ? ` ${o.round}회` : ''), ok: m.ok, error: m.error });
+    const fu = (S.followups || []).find((x) => x.patient === n);
+    if (fu && fu.kakaoAt) out.push({ at: fu.kakaoAt, type: '15일 안부', ok: true, error: '' });
+    if (fu && fu.survey && fu.survey.answeredAt) out.push({ at: fu.survey.answeredAt, type: fu.survey.alert ? '설문 응답 ⚠' : '설문 응답', ok: !fu.survey.alert, error: fu.survey.alert ? '연락 필요' : '', reply: true });
+    return out.sort((a, b) => a.at.localeCompare(b.at));
+  }
+  function overviewHTML() {
+    const rows = patientList().filter((x) => !x.done && (!q || x.name.includes(q))).map((x) => {
+      const g = progressOf(x.name), pf = prof(x.name);
+      const cur = g.list.find((o) => OPEN_ST.includes(o.status));
+      const kakao = kakaoOf(x.name, g.list);
+      const fail = kakao.filter((k) => !k.ok && k.error !== '알림톡 미설정');
+      const quiet = quietDays(x.name);
+      const lastLog = (pf.log || []).slice(-1)[0];
+      const alert = fail.length || quiet != null || (lastLog && lastLog.action) || (cur && cur.status === 'recall');
+      return { x, g, pf, cur, kakao, fail, quiet, lastLog, alert };
+    }).sort((a, b) => (b.alert ? 1 : 0) - (a.alert ? 1 : 0) || a.x.name.localeCompare(b.x.name));
+    const nKakaoFail = rows.filter((r) => r.fail.length).length, nQuiet = rows.filter((r) => r.quiet != null).length;
+    const nShip = rows.filter((r) => r.cur && needTrack(r.cur)).length;
+    const chip = (k) => `<span class="badge" title="${esc(k.error || '')}" style="${k.ok ? '' : 'background:#fde8e6;color:#b3261e'}">${k.ok ? '✅' : '❌'} ${esc(k.type)} ${esc(md2((k.at || '').slice(0, 10)))}${k.ok ? '' : ` (${esc(k.error)})`}</span>`;
+    const row = (r) => {
+      const pct = r.g.total ? Math.min(100, Math.round((r.g.sent / r.g.total) * 100)) : 0;
+      return `<div class="hcard ${r.alert ? 'recall' : 'rx_ready'}" style="cursor:pointer" data-profile="${esc(r.x.name)}">
+        <div><b class="nm">${esc(r.x.name)}</b> <span class="rd">${r.g.total ? `${r.g.sent}/${r.g.total}회 발송` : `발송 ${r.g.sent}회`}</span>
+          ${r.pf.amount ? `<span class="badge">💳 ${won(r.pf.amount)}</span>` : ''}</div>
+        ${r.g.total ? `<div style="background:#e5ebe8;border-radius:6px;height:8px;margin:6px 0"><div style="width:${pct}%;background:var(--g,#2f6f5e);height:8px;border-radius:6px"></div></div>` : ''}
+        <div class="meta">${r.cur ? `지금: <b>${esc(roundTxt(r.cur))} ${esc(S.statuses[r.cur.status])}</b>${r.cur.dueDate && ['need_rx', 'rx_ready'].includes(r.cur.status) ? ` (조제 예정 ${md2(r.cur.dueDate)})` : ''}${needTrack(r.cur) ? ' · 📦 로젠 접수 필요' : ''}` : '진행 중 카드 없음 (다음 회차 대기)'}
+          ${(() => { const s2 = [...r.g.list].reverse().find((o) => o.status === 'sent'); return s2 ? ` · 마지막 발송 ${fmt(s2.sentAt)}${s2.tracking ? ` 📦${esc(s2.tracking.slice(-4))}` : ''}` : ''; })()}</div>
+        <div class="meta">${r.pf.lastContact ? `💬 마지막 연락 ${md2(r.pf.lastContact)} (${daysAgo(r.pf.lastContact)}일 전)` : '💬 연락 기록 없음'}${r.quiet != null ? ` · <b style="color:#b3261e">📵 ${r.quiet}일째 연락 없음</b>` : ''}</div>
+        ${r.lastLog ? `<div class="meta">${r.lastLog.action ? '⚠ ' : ''}${esc(md2(r.lastLog.date))} ${esc(r.lastLog.text)}</div>` : ''}
+        <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">${r.kakao.length ? r.kakao.slice(-6).map(chip).join('') : '<span class="badge">카톡 발송 기록 없음</span>'}</div>
+      </div>`;
+    };
+    return `<input class="search" type="search" placeholder="환자 이름 검색">
+      <div class="rule"><b>진행 중 ${rows.length}명</b> · 확인 필요 <b>${rows.filter((r) => r.alert).length}명</b>
+        <br>❌ 카톡 안 간 환자 ${nKakaoFail}명 · 📵 ${S.noContactDays || 7}일 넘게 연락 없음 ${nQuiet}명 · 📦 로젠 접수 대기 ${nShip}건
+        ${S.alimtalk ? '' : '<br><small>알림톡(솔라피)이 설정되지 않아 자동 카톡은 나가지 않아요.</small>'}
+        <br><small>카톡 칸: ✅ 보냄 / ❌ 못 보냄(이유). 시작인사·발송안내·조제사진·15일 안부·설문 응답이 시간순으로 나와요. 누르면 환자 한눈에 보기.</small></div>
+      ${rows.map(row).join('') || '<div class="empty">진행 중인 환자가 없어요</div>'}`;
   }
 
   // ---------- 푸시 알림 ----------
@@ -1001,7 +1051,7 @@
   function openNew(pre = {}) {
     const chips = (name, list) => (list && list.length > 1 ? `<div class="seg cand" data-cand="${name}">${list.slice(0, 8).map((v) => `<button type="button">${esc(v)}</button>`).join('')}</div>` : '');
     sheet(`<h3>새 한약 카드</h3>
-      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 차트 스샷·처방전 사진으로 채우기 (약재까지)<input type="file" accept="image/*" id="photo" hidden></label></p><div id="photomsg"></div>` : ''}
+      ${S.photoRead ? `<p><label class="ab p" style="display:block;text-align:center;font-size:17px;min-height:50px;line-height:32px;cursor:pointer">📷 스샷으로 한번에 채우기 (여러 장 선택)<input type="file" accept="image/*" multiple id="photo" hidden></label></p><p style="margin:-4px 0 8px;color:var(--mut);font-size:14px">차트·처방전·결제 내역·주소 메시지 스샷을 한꺼번에 고르면 이름·처방·약재·연락처·주소·결제·치료내용을 모두 채워요.</p><div id="photomsg"></div>` : ''}
       ${pre.fromChart ? '<div class="warnbox" style="background:var(--gl);color:var(--gd)">차트 화면에서 읽어 왔어요. <b>이름·처방이 맞는지 확인</b>하고, 후보가 여러 개면 맞는 것을 눌러 주세요.</div>' : ''}
       <form id="nf">
         <label class="f"><span>환자 이름 *</span><input name="patient" required autocomplete="off" value="${esc(pre.patient || '')}"></label>${chips('patient', pre.patients)}
@@ -1094,11 +1144,11 @@
       f.patient.addEventListener('change', fillNext);
       const ph = el.querySelector('#photo');
       if (ph) ph.onchange = async () => {
-        const file = ph.files[0]; if (!file) return;
+        const files = [...ph.files].slice(0, 8); if (!files.length) return;
         const msg = el.querySelector('#photomsg');
-        msg.innerHTML = '<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 읽는 중… (5~15초)</div>';
+        msg.innerHTML = `<div class="warnbox" style="background:var(--gl);color:var(--gd)">⏳ 사진 ${files.length}장 읽는 중… (10~30초)</div>`;
         try {
-          const d = await api('POST', '/api/herb/scan', { image: await shrink(file) });
+          const d = await api('POST', '/api/herb/scan', { images: await Promise.all(files.map((x) => shrink(x))) });
           const set = (k, v) => { if (v) f[k].value = v; };
           set('patient', d.patient); set('formula', d.formula); set('round', d.round); set('total', d.total); set('phone', d.phone);
           set('address', d.address); set('amount', d.amount); set('payDate', d.payDate); set('treatment', d.treatment);

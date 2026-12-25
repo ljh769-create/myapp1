@@ -50,7 +50,9 @@ const PROMPT = `이 사진은 한의원 직원이 찍은 전자차트(오케이�
 - 처방전 사진(종이)이라면 약재명과 g 표기를 그대로 읽으세요.`;
 
 // imageB64: base64 JPEG (data: 접두어 없이)
+// imageB64: base64 JPEG 한 장 또는 여러 장(같은 환자의 차트·결제·주소 스샷)
 async function read(imageB64) {
+  const imgs = (Array.isArray(imageB64) ? imageB64 : [imageB64]).slice(0, 8);
   if (!enabled()) return { ok: false, error: '사진 읽기 미설정 (ANTHROPIC_API_KEY)' };
   try {
     const res = await getClient().beta.messages.create({
@@ -62,8 +64,8 @@ async function read(imageB64) {
       messages: [{
         role: 'user',
         content: [
-          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: imageB64 } },
-          { type: 'text', text: PROMPT },
+          ...imgs.map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } })),
+          { type: 'text', text: imgs.length > 1 ? `사진 ${imgs.length}장은 모두 같은 환자 한 명의 서로 다른 화면(차트, 결제 내역, 주소 메시지 등)입니다. 여러 장의 정보를 합쳐 하나로 채우세요.\n\n${PROMPT}` : PROMPT },
         ],
       }],
     });

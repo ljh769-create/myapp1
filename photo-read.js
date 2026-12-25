@@ -11,7 +11,7 @@ const getClient = () => (client ||= new Anthropic({ maxRetries: 1, timeout: 60_0
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['patient', 'otherNames', 'formula', 'round', 'total', 'phone', 'chartNo', 'delivery', 'memo', 'address', 'amount', 'payDate', 'treatment'],
+  required: ['patient', 'otherNames', 'formula', 'round', 'total', 'phone', 'chartNo', 'delivery', 'memo', 'items', 'cheop', 'packsPerDay', 'days', 'packs', 'cc', 'dosage', 'address', 'amount', 'payDate', 'treatment'],
   properties: {
     patient: { type: 'string', description: '환자 이름(한글 2~5자). 확실하지 않으면 빈 문자열' },
     otherNames: { type: 'array', items: { type: 'string' }, description: '사진에 보이는 다른 환자 이름 후보' },
@@ -26,6 +26,15 @@ const SCHEMA = {
     amount: { type: 'integer', description: '결제 금액(원, 숫자만). 없으면 0' },
     payDate: { type: 'string', description: '결제일 YYYY-MM-DD. 없으면 빈 문자열' },
     treatment: { type: 'string', description: '치료 내용·증상·진단·처방 목적 요약. 없으면 빈 문자열' },
+    items: { type: 'array', description: '처방전(가운데) 약재 표의 줄들. 없으면 빈 배열', items: {
+      type: 'object', additionalProperties: false, required: ['herb', 'dose'],
+      properties: { herb: { type: 'string', description: '약재명 (본초명 또는 탕전실약재, 괄호 설명은 빼고)' }, dose: { type: 'number', description: '1첩 용량 g' } } } },
+    cheop: { type: 'integer', description: '수량(첩). 모르면 0' },
+    packsPerDay: { type: 'integer', description: '1일 팩(개). 모르면 0' },
+    days: { type: 'integer', description: '복용일. 모르면 0' },
+    packs: { type: 'integer', description: '팩수. 모르면 0' },
+    cc: { type: 'integer', description: '1팩 용량 cc. 모르면 0' },
+    dosage: { type: 'string', description: '복용법 문구 (예: (1/2) 하루3번). 없으면 빈 문자열' },
   },
 };
 
@@ -35,7 +44,10 @@ const PROMPT = `이 사진은 한의원 직원이 찍은 전자차트(오케이�
 - 사진에 실제로 보이는 글자만 옮기세요. 보이지 않거나 흐려서 확실하지 않으면 빈 값(숫자는 0)으로 두세요. 추측해서 채우지 마세요.
 - 환자 이름이 여러 명 보이면 가장 중심이 되는(선택된/제목에 있는) 환자를 patient에, 나머지를 otherNames에 넣으세요.
 - 회차는 "3/6", "3차", "3회차" 같은 표기에서 읽습니다.
-- 주소, 결제 금액·결제일, 치료 내용(증상·진단·처방 목적)도 보이면 옮기세요. 주민등록번호는 옮기지 마세요.`;
+- 주소, 결제 금액·결제일, 치료 내용(증상·진단·처방 목적)도 보이면 옮기세요. 결제 금액은 수납·결제 내역의 금액이고 약재 단가가 아닙니다. 주민등록번호는 옮기지 마세요.
+- 오케이차트 처방 화면은 세 칸입니다: 왼쪽은 지난 처방 목록, 가운데가 이번 처방전, 오른쪽은 즐겨 쓰는 처방 목록입니다. 약재(items)·수량(첩)·팩수·복용법은 **가운데 처방전에서만** 읽으세요. 오른쪽 목록의 처방명이나 아래 구성 줄은 이번 처방이 아닙니다.
+- 약재 표는 '본초명 / 탕전실약재 / 용량 / 단위(g)' 칸입니다. 용량은 1첩 g입니다. 단가·금액 숫자를 용량으로 착각하지 마세요.
+- 처방전 사진(종이)이라면 약재명과 g 표기를 그대로 읽으세요.`;
 
 // imageB64: base64 JPEG (data: 접두어 없이)
 async function read(imageB64) {
@@ -112,6 +124,46 @@ async function readLabel(imageB64) {
   }
 }
 
+// 약재 재고 표(차트의 보유약재관리 화면 등) 읽기
+const HERBS_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['rows'],
+  properties: { rows: { type: 'array', items: {
+    type: 'object', additionalProperties: false, required: ['name', 'unit', 'qty', 'proper', 'price'],
+    properties: {
+      name: { type: 'string', description: '약재명' },
+      unit: { type: 'string', description: '단위 (g 등). 없으면 빈 문자열' },
+      qty: { type: ['number', 'null'], description: '현재(오늘) 재고 숫자. 없으면 null' },
+      proper: { type: ['number', 'null'], description: '적정재고. 없으면 null' },
+      price: { type: ['number', 'null'], description: '입고평균단가 또는 단가. 없으면 null' },
+    } } } },
+};
+const HERBS_PROMPT = `한의원 전자차트의 약재 재고(보유약재) 표 화면입니다. 표의 줄을 위에서부터 빠짐없이 옮기세요.
+- 칸 이름을 보고 '오늘재고/현재고'는 qty, '적정재고'는 proper, '입고평균단가/단가'는 price로 넣으세요. 기초재고·입고수량·출고수량은 넣지 마세요.
+- 숫자의 쉼표는 빼고, 음수(-18)는 그대로 음수로 넣으세요.
+- 잘려서 일부만 보이는 맨 위·맨 아래 줄은 건너뛰세요. 흐려서 확실하지 않은 숫자는 null로 두세요. 추측하지 마세요.`;
+async function readHerbs(imageB64) {
+  if (!enabled()) return { ok: false, error: '사진 읽기 미설정 (ANTHROPIC_API_KEY)' };
+  try {
+    const res = await getClient().beta.messages.create({
+      model: MODEL, max_tokens: 16000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: HERBS_SCHEMA } },
+      messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: imageB64 } },
+        { type: 'text', text: HERBS_PROMPT },
+      ] }],
+    });
+    if (res.stop_reason === 'refusal') return { ok: false, error: '사진을 읽지 못했어요.' };
+    if (res.stop_reason === 'max_tokens') return { ok: false, error: '표가 너무 길어요. 나눠서 찍어 주세요.' };
+    return { ok: true, data: JSON.parse(res.content.filter((b) => b.type === 'text').map((b) => b.text).join('')) };
+  } catch (e) {
+    if (e instanceof Anthropic.RateLimitError) return { ok: false, error: '요청이 많아요. 잠시 후 다시 해주세요.' };
+    if (e instanceof Anthropic.AuthenticationError) return { ok: false, error: '사진 읽기 키가 잘못됐어요 (관리자 확인).' };
+    if (e instanceof Anthropic.APIError) return { ok: false, error: `사진 읽기 서버 오류 (${e.status || '연결'})` };
+    if (e instanceof SyntaxError) return { ok: false, error: '읽은 결과를 해석하지 못했어요.' };
+    throw e;
+  }
+}
+
 // 카톡방 캡처·대화 내보내기에서 진행 소식 정리
 const CHAT_SCHEMA = {
   type: 'object',
@@ -166,4 +218,4 @@ async function readChat({ images = [], text = '', patient = '', today = '' }) {
   }
 }
 
-module.exports = { read, readLabel, readChat, enabled };
+module.exports = { read, readLabel, readHerbs, readChat, enabled };

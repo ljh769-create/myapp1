@@ -124,8 +124,8 @@
           oninput: (e) => { d.contact[key] = e.target.value; persist(); } }));
       return chrome(i, h('div', {}, titleBlock(s),
         h('div', { class: 'note' }, '✅ 후기를 보내면 이 휴대폰에 "답글 확인" 버튼이 생겨요. 원장님이 답글을 달면 거기서 볼 수 있어요.'),
-        h('p', { class: 'sub' }, '직접 연락(전화·문자)을 원하실 때만 적어주세요. (선택)'),
-        mk('name', '성함(또는 별명)', '예) 김OO', 'text'),
+        h('p', { class: 'sub' }, '성함과 연락처를 남기시면 한의원에서 환자별로 후기를 확인하고 연락드릴 수 있어요. (선택)'),
+        mk('name', '성함', '예) 김OO', 'text'),
         mk('phone', '연락처', '010-0000-0000', 'tel')), true);
     }
   }

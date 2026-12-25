@@ -3,7 +3,7 @@
   const C = window.CLINIC;
   const TK = 'admin-token';
   let token = sessionStorage.getItem(TK) || '';
-  let reviews = [], tab = 'summary', filter = 'all';
+  let reviews = [], tab = new URLSearchParams(location.search).get('view') === 'patients' ? 'patients' : 'summary', filter = 'all';
 
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
@@ -108,7 +108,7 @@
     const tags = (a, cls = '') => (a || []).map((t) => h('span', { class: 'tag ' + cls }, t));
     const card = h('article', { class: 'rv' + (r.read ? '' : ' new') },
       h('div', { class: 'meta' },
-        h('span', {}, new Date(r.createdAt).toLocaleString('ko-KR') + ' · ' + [r.visitCount, ...(r.treatments || [])].filter(Boolean).join(' / ')),
+        h('span', {}, new Date(r.createdAt).toLocaleString('ko-KR', {timeZone:'Asia/Seoul'}) + ' · ' + [r.visitCount, ...(r.treatments || [])].filter(Boolean).join(' / ')),
         h('span', {}, `호전 ${ra.improvement ?? '-'} · 설명 ${ra.explain ?? '-'} · 존중 ${ra.respect ?? '-'} · 대기 ${ra.wait ?? '-'} · 청결 ${ra.clean ?? '-'}` + (r.nps != null ? ` · 추천 ${r.nps}/10` : ''))),
       h('div', {}, tags(r.goodTags), tags((r.badTags || []).filter((t) => t !== '없어요'), 'bad'), tags(r.learnTags)),
       q('👍 좋았던 점', r.goodText), q('🔧 아쉬운 점', r.badText), q('🌱 알고 싶은 것', r.learnText),
@@ -128,6 +128,46 @@
       h('button', { class: filter === k ? 'on' : '', onclick: () => { filter = k; draw(); } }, l)));
     const shown = reviews.filter(f);
     return h('div', {}, sel, shown.length ? shown.map(reviewCard) : h('p', { class: 'sub' }, '해당하는 후기가 없어요.'));
+  }
+
+  const seoulDay = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit'
+  });
+  let selectedDay = '', patientQuery = '';
+  function patientList() {
+    const results = h('div', {});
+    const search = h('input', { type: 'search', placeholder: '성함 또는 연락처', 'aria-label': '성함 또는 연락처 검색', value: patientQuery });
+    const date = h('input', { type: 'date', 'aria-label': '접수일', value: selectedDay });
+    function refresh() {
+      patientQuery = search.value;
+      selectedDay = date.value;
+      const groups = new Map();
+      const query = patientQuery.trim();
+      const digits = query.replace(/[^0-9]/g, '');
+      for (const r of [...reviews].sort((a,b) => b.createdAt.localeCompare(a.createdAt))) {
+        if (selectedDay && seoulDay.format(new Date(r.createdAt)) !== selectedDay) continue;
+        const name = (r.contact?.name || '').trim();
+        const phone = (r.contact?.phone || '').trim();
+        const number = phone.replace(/[^0-9]/g, '');
+        if (query && !name.includes(query) && !phone.includes(query) && !(digits && number.includes(digits))) continue;
+        const key = name && number ? JSON.stringify([name,number]) : r.id;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(r);
+      }
+      const rows = Array.from(groups.values(), records => {
+        const latest = records[0];
+        return h('details', { class: 'panel' },
+          h('summary', {}, [latest.contact?.name || '이름 미입력', latest.contact?.phone || '연락처 미입력',
+            seoulDay.format(new Date(latest.createdAt)), records.length + '건'].join(' · ')),
+          records.map(reviewCard));
+      });
+      results.replaceChildren(...(rows.length ? rows : [h('p', {class:'sub'}, '해당하는 후기가 없습니다.')]));
+    }
+    search.oninput = date.onchange = refresh;
+    refresh();
+    return h('section', {}, h('div', {class:'row'}, search, date,
+      h('button', {class:'sbtn', onclick:() => {search.value = date.value = '';refresh();}}, '전체 보기'),
+      h('button', {class:'sbtn', onclick:start}, '새로고침')), results);
   }
 
   // ----- QR -----
@@ -178,13 +218,13 @@
   }
 
   function draw() {
-    const tabs = [['summary', '📊 요약'], ['list', `💬 후기 (${reviews.length})`], ['qr', '📱 QR 코드']];
+    const tabs = [['patients', '환자별 후기'], ['summary', '📊 요약'], ['list', `💬 후기 (${reviews.length})`], ['qr', '📱 QR 코드']];
     root.replaceChildren(h('div', { class: 'wrap' },
       h('div', { class: 'top' }, h('h1', {}, `🌿 ${C.name} 후기 관리`),
         h('div', { class: 'row' }, h('button', { class: 'sbtn', onclick: csv }, '엑셀(CSV) 내보내기'),
           h('button', { class: 'sbtn', onclick: () => { sessionStorage.removeItem(TK); token = ''; login(); } }, '로그아웃'))),
       h('div', { class: 'tabs' }, tabs.map(([k, l]) => h('button', { class: tab === k ? 'on' : '', onclick: () => { tab = k; draw(); } }, l))),
-      tab === 'summary' ? summary() : tab === 'list' ? list() : qrTab()));
+      tab === 'patients' ? patientList() : tab === 'summary' ? summary() : tab === 'list' ? list() : qrTab()));
     const poster = root.querySelector('.poster'); if (poster) root.append(poster);
   }
 

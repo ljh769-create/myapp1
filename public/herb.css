@@ -68,6 +68,10 @@ pre.sum{white-space:pre-wrap;background:#fff;border:1px solid var(--line);border
 .use small{color:var(--mut);font-size:12px}
 .lowrow td{background:#fff4f2}
 .cand{margin-top:6px}.cand button{font-size:14px;padding:6px 10px}
+.rxbox{background:#f6f7f4;border-radius:12px;padding:8px 12px;margin:10px 0}
+.rxbox summary{cursor:pointer;font-weight:700;padding:4px 0}
+.rxbox summary small{font-weight:400;color:var(--mut)}
+.rxgrid .tbl td,.rxgrid .tbl th{padding:5px 8px;font-size:14px}
 .thumbs{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.thumbs img{width:72px;height:72px;object-fit:cover;border-radius:8px}.thumbs small{width:100%;color:var(--mut)}
 
 /* 네이버 리뷰 답글 탭 */
@@ -84,3 +88,4 @@ pre.sum{white-space:pre-wrap;background:#fff;border:1px solid var(--line);border
 .nv .flag.ok{background:var(--gl);color:var(--gd)}
 .nv .nvmeta{font-size:13px;color:var(--mut);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .nv .hcard.draft{border-left-color:#e0b400}.nv .hcard.approved{border-left-color:#4a7fb5}.nv .hcard.posted{border-left-color:var(--g)}
+.fab2{bottom:84px;background:#fff;color:var(--gd);border:2px solid var(--g)}

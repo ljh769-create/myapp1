@@ -19,7 +19,10 @@ SPEECH_RMS = float(E("CHART_SPEECH_RMS", "0.012"))  # 말소리로 볼 최소 �
 CUT_SILENCE_SEC = float(E("CHART_CUT_SILENCE_SEC", "1.2"))  # 말이 이만큼 쉬면 그 자리에서 전사
 MAX_CHUNK_SEC = float(E("CHART_MAX_CHUNK_SEC", "30"))  # 이어 말해도 이 길이마다 전사
 
-# 로컬 전사. faster = faster-whisper(NVIDIA GPU 또는 CPU), server = whisper.cpp 서버(AMD GPU 등)
+# 로컬 전사 엔진
+#  faster = faster-whisper(NVIDIA GPU 또는 CPU)   server = whisper.cpp 서버(AMD GPU 등)
+#  cohere = Cohere Transcribe 2.0을 이 PC에서 직접 실행(transformers, 오픈 가중치, Apache-2.0)
+#  openai = /v1/audio/transcriptions 를 제공하는 로컬 서버(vLLM 등)에 보냄
 WHISPER_BACKEND = E("CHART_WHISPER_BACKEND", "faster")
 WHISPER_SERVER_URL = E("CHART_WHISPER_SERVER_URL", "http://127.0.0.1:8080")
 WHISPER_MODEL = E("CHART_WHISPER_MODEL", "large-v3")
@@ -33,3 +36,10 @@ WHISPER_PROMPT = E(
 LLM_API = E("CHART_LLM_API", "ollama")
 OLLAMA_URL = E("CHART_OLLAMA_URL", "http://127.0.0.1:11434")  # LM Studio면 http://127.0.0.1:1234
 LLM_MODEL = E("CHART_LLM_MODEL", "qwen2.5:14b")
+
+# Cohere Transcribe 2.0 (CHART_WHISPER_BACKEND=cohere 일 때). 2B는 정확, nano(450M)는 가벼움
+COHERE_MODEL = E("CHART_COHERE_MODEL", "CohereLabs/cohere-transcribe-2.0")
+COHERE_MODE = E("CHART_COHERE_MODE", "clean")  # clean = 군더더기("어", 반복) 제거, verbatim = 들린 그대로
+# openai 백엔드: 로컬 서버 주소와 모델 이름
+ASR_URL = E("CHART_ASR_URL", "http://127.0.0.1:8000")
+ASR_MODEL = E("CHART_ASR_MODEL", "cohere-transcribe-2.0")

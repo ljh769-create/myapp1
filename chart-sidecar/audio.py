@@ -83,14 +83,61 @@ class ServerTranscriber:
             return (json.load(r).get("text") or "").strip()
 
 
+class CohereTranscriber:
+    """Cohere Transcribe 2.0 오픈 가중치를 이 PC에서 직접 실행해요 (transformers>=5.27, Python 3.11+).
+    음성은 PC 밖으로 나가지 않아요. 사용자 지정 용어 힌트(prompt)는 이 모델이 지원하지 않아요."""
+
+    def __init__(self, model_id, mode):
+        import torch
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+        self.mode = mode
+        self.p = AutoProcessor.from_pretrained(model_id)
+        self.m = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, device_map="auto")
+        print("Cohere 전사 장치:", self.m.device, "(cuda 가 아니면 CPU라서 느려요. nano 모델을 고려하세요)")
+
+    def __call__(self, audio):
+        inputs = self.p.apply_transcription_request(audio, language="ko", transcript_mode=self.mode)
+        inputs = inputs.to(self.m.device, dtype=self.m.dtype)
+        out = self.m.generate(**inputs)
+        return self.p.decode(out, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])[0].strip()
+
+
+class OpenAIAudioTranscriber:
+    """OpenAI 호환 /v1/audio/transcriptions 서버(로컬)에 음성 조각을 보내요."""
+
+    def __init__(self, base_url, model):
+        self.url, self.model = base_url.rstrip("/") + "/v1/audio/transcriptions", model
+
+    def __call__(self, audio):
+        import json
+        import urllib.request
+        bd = "----chartsidecar"
+        body = b""
+        for k, v in {"model": self.model, "language": "ko", "response_format": "json"}.items():
+            body += f'--{bd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+        body += (f'--{bd}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+                 f'Content-Type: audio/wav\r\n\r\n').encode() + ServerTranscriber.wav_bytes(audio) + f"\r\n--{bd}--\r\n".encode()
+        req = urllib.request.Request(self.url, body, {"Content-Type": f"multipart/form-data; boundary={bd}"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return (json.load(r).get("text") or "").strip()
+
+
+def make_transcriber(cfg):
+    b = cfg.WHISPER_BACKEND
+    if b == "cohere":
+        return CohereTranscriber(cfg.COHERE_MODEL, cfg.COHERE_MODE)
+    if b == "openai":
+        return OpenAIAudioTranscriber(cfg.ASR_URL, cfg.ASR_MODEL)
+    if b == "server":
+        return ServerTranscriber(cfg.WHISPER_SERVER_URL, cfg.WHISPER_PROMPT)
+    return Transcriber(cfg.WHISPER_MODEL, cfg.WHISPER_DEVICE, cfg.WHISPER_PROMPT)
+
+
 def listen(cfg, on_text, stop):
     """마이크 -> 구간 -> 전사 -> on_text(text, ts). stop 이 켜질 때까지 돕니다."""
     import sounddevice as sd
 
-    if cfg.WHISPER_BACKEND == "server":
-        tr = ServerTranscriber(cfg.WHISPER_SERVER_URL, cfg.WHISPER_PROMPT)
-    else:
-        tr = Transcriber(cfg.WHISPER_MODEL, cfg.WHISPER_DEVICE, cfg.WHISPER_PROMPT)
+    tr = make_transcriber(cfg)
     seg = Segmenter(cfg.SAMPLE_RATE, cfg.SPEECH_RMS, cfg.CUT_SILENCE_SEC, cfg.MAX_CHUNK_SEC)
     q = queue.Queue()
     dev = cfg.MIC_DEVICE

@@ -123,3 +123,14 @@ def test_summarize_openai_and_ollama():
     d = summarize("허리가 아파요", f"http://127.0.0.1:{srv.server_port}", "m")
     assert d["주소증"].startswith("허리") and seen["path"] == "/api/chat"
     srv.shutdown()
+
+
+def test_openai_audio_backend_and_factory():
+    from audio import OpenAIAudioTranscriber, make_transcriber
+    srv, seen = _fake(lambda s: {"text": "침 치료 받았어요"})
+    tr = OpenAIAudioTranscriber(f"http://127.0.0.1:{srv.server_port}", "cohere-transcribe-2.0")
+    assert tr((np.random.randn(16000) * 0.1).astype("float32")) == "침 치료 받았어요"
+    assert seen["path"] == "/v1/audio/transcriptions" and b"cohere-transcribe-2.0" in seen["body"] and b"RIFF" in seen["body"]
+    srv.shutdown()
+    class Cfg: WHISPER_BACKEND = "openai"; ASR_URL = "http://127.0.0.1:1"; ASR_MODEL = "m"
+    assert isinstance(make_transcriber(Cfg), OpenAIAudioTranscriber)

@@ -80,6 +80,7 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
   db.adConsent = dict(db.adConsent);
   db.dosageByFormula = dict(db.dosageByFormula); // 처방별 마지막 복용법 (다음 카드 자동 채움)
   db.surveys = dict(db.surveys);       // 15일 설문 { token: { patient, base, dueDate, at, answer, answeredAt } }
+  db.profiles = dict(db.profiles);     // 환자별 주소·결제·치료내용·카톡방·진행 소식 { address, amount, payDate, treatment, chatUrl, summary, lastContact, log: [] }
   db.pushSubs = Array.isArray(db.pushSubs) ? db.pushSubs : []; // 직원 휴대폰 푸시 구독 { endpoint, keys, staff, at }
   const push = createPush(dataDir);
   // 직원 휴대폰으로 알림. 잠금화면에 보이므로 이름은 가려서 넣을 것. except: 이 일을 한 본인 기기는 제외
@@ -159,6 +160,39 @@ module.exports = function createHerb({ dataDir, password, secret, send, readBody
   const rememberDosage = (o) => { if (o.formula && o.dosage) db.dosageByFormula[o.formula] = o.dosage; };
   const cleanTrack = (v) => String(v ?? '').replace(/[^0-9]/g, '').slice(0, 20);
   const trackDup = (t, exceptId) => t && db.orders.find((x) => x.id !== exceptId && x.tracking === t);
+  // ---- 환자 정보(주소·결제·치료내용)와 카톡방 진행 소식 ----
+  const NOCONTACT_DAYS = Math.max(1, Number(process.env.HERB_NOCONTACT_DAYS) || 7);
+  const profileOf = (patient) => db.profiles[patient] || null;
+  function setProfile(patient, b, by) {
+    const cur = db.profiles[patient] || { log: [] };
+    const changes = [];
+    const setStr = (k, max, label) => { if (typeof b[k] === 'string' && str(b[k], max) !== (cur[k] || '')) { cur[k] = str(b[k], max); changes.push(label); } };
+    if (typeof b.chatUrl === 'string' && b.chatUrl.trim() && !/^https:\/\/\S+$/.test(b.chatUrl.trim())) delete b.chatUrl; // 링크는 https만
+    setStr('address', 200, '주소'); setStr('treatment', 1000, '치료내용'); setStr('chatUrl', 300, '카톡방');
+    if (b.amount !== undefined && b.amount !== '' && b.amount !== null) {
+      const a = int(String(b.amount).replace(/[^0-9]/g, ''), 0, 1e9);
+      if (a !== null && a !== (cur.amount || 0)) { cur.amount = a; changes.push('결제액'); }
+    }
+    if (b.payDate !== undefined && (b.payDate === '' || isDate(b.payDate)) && b.payDate !== (cur.payDate || '')) { cur.payDate = b.payDate; changes.push('결제일'); }
+    if (changes.length) { cur.updatedAt = now(); cur.updatedBy = by; db.profiles[patient] = cur; }
+    return changes;
+  }
+  function addLog(patient, entries, by, source) {
+    const cur = db.profiles[patient] || { log: [] };
+    cur.log = cur.log || [];
+    let n = 0;
+    for (const e of entries.slice(0, 100)) {
+      const text = str(e.text, 300); if (!text) continue;
+      const date = isDate(e.date) ? e.date : kstDate();
+      if (cur.log.some((x) => x.date === date && x.text === text)) continue; // 같은 캡처를 두 번 올려도 한 번만
+      cur.log.push({ id: rid(), at: now(), date, text, kind: str(e.kind, 10) || '기타', action: !!e.action, by, source });
+      n++;
+    }
+    cur.log.sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at));
+    if (cur.log.length > 500) cur.log = cur.log.slice(-500);
+    db.profiles[patient] = cur;
+    return n;
+  }
   const contactOf = (patient) => ({ phone: db.phones[patient] || '', consent: !!db.consent[patient], adConsent: !!db.adConsent[patient] });
   function setContact(patient, phone, consent, by, adConsent) {
     if (adConsent === true && !db.adConsent[patient]) db.adConsent[patient] = { at: now(), by };
@@ -366,6 +400,17 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (ready.length) save();
   }
 
+  // 진행 중인데 마지막 연락(카톡 기록·직접 기록, 없으면 첫 카드)이 NOCONTACT_DAYS 넘게 지난 환자
+  function noContact(today = kstDate()) {
+    const names = [...new Set(db.orders.filter((o) => OPEN.includes(o.status) || (o.status === 'sent' && o.round && o.total && o.round < o.total)).map((o) => o.patient))];
+    return names.filter((n) => {
+      const pf = profileOf(n);
+      const first = db.orders.filter((o) => o.patient === n).map((o) => kstDate(o.createdAt)).sort()[0];
+      const last = (pf && pf.lastContact) || first;
+      return last && dayDiff(today, last) > NOCONTACT_DAYS;
+    });
+  }
+
   async function digest() {
     if (sending) return;
     const today = kstDate(), hour = kstHour();
@@ -387,7 +432,8 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     // 휴대폰 푸시: 하루 한 번 아침 요약 (15일 확인 + 로젠 접수 대기)
     if (db.lastPushDigest !== today && db.pushSubs.length) {
       const ship = db.orders.filter((o) => o.delivery === '택배' && !o.tracking && ['compounding', 'done'].includes(o.status)).length;
-      pushAll(`⏰ 오늘 확인할 환자 ${due.length}명`, `${due.slice(0, 5).map((x) => maskName(x.patient)).join(', ')}${due.length > 5 ? ` 외 ${due.length - 5}명` : ''}${ship ? ` · 로젠 접수 대기 ${ship}건` : ''}`, '', 'digest');
+      const quiet = noContact(today).length;
+      pushAll(`⏰ 오늘 확인할 환자 ${due.length}명`, `${due.slice(0, 5).map((x) => maskName(x.patient)).join(', ')}${due.length > 5 ? ` 외 ${due.length - 5}명` : ''}${ship ? ` · 로젠 접수 대기 ${ship}건` : ''}${quiet ? ` · 연락 끊긴 환자 ${quiet}명` : ''}`, '', 'digest');
       db.lastPushDigest = today; save();
     }
     if (!notify || db.lastDigest === today) return;
@@ -422,7 +468,7 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     if (req.method === 'GET' && p === '/api/herb/state') {
       const contacts = Object.create(null);
       for (const o of db.orders) contacts[o.patient] = contactOf(o.patient);
-      return send(res, 200, { contacts, alimtalk: alimtalk.enabled('shipped'), kakaoPhoto: alimtalk.enabled('photo'), kakaoWelcome: alimtalk.enabled('welcome'), kakaoFollow: alimtalk.enabled('followup'), photoRead: photoRead.enabled(), pushDevices: db.pushSubs.map((x) => x.staff), trackUrl: TRACK_URL, orders: db.orders, stock: db.stock, stockLog: db.stockLog.slice(-60).reverse(), staff: db.staff, dosageByFormula: db.dosageByFormula, dosageDefault: DOSAGE_DEFAULT, statuses: STATUSES, next: NEXT, pkgPresets: PKG_PRESETS, cycle: CYCLE, prepDays: PREP_DAYS, followups: followups(), today: kstDate(), cycle: CYCLE, clinicName });
+      return send(res, 200, { contacts, profiles: db.profiles, noContactDays: NOCONTACT_DAYS, alimtalk: alimtalk.enabled('shipped'), kakaoPhoto: alimtalk.enabled('photo'), kakaoWelcome: alimtalk.enabled('welcome'), kakaoFollow: alimtalk.enabled('followup'), photoRead: photoRead.enabled(), pushDevices: db.pushSubs.map((x) => x.staff), trackUrl: TRACK_URL, orders: db.orders, stock: db.stock, stockLog: db.stockLog.slice(-60).reverse(), staff: db.staff, dosageByFormula: db.dosageByFormula, dosageDefault: DOSAGE_DEFAULT, statuses: STATUSES, next: NEXT, pkgPresets: PKG_PRESETS, cycle: CYCLE, prepDays: PREP_DAYS, followups: followups(), today: kstDate(), cycle: CYCLE, clinicName });
     }
 
     if (req.method === 'PUT' && p === '/api/herb/staff') {
@@ -555,7 +601,51 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
         formula: str(d.formula, 60), round: int(d.round, 1, 99), total: int(d.total, 1, 99),
         phone: /^01\d{8,9}$/.test(ph) ? ph : '', chartNo: str(d.chartNo, 12).replace(/[^0-9]/g, ''),
         delivery: ['택배', '직수', '내원'].includes(d.delivery) ? d.delivery : '', memo: str(d.memo, 200),
+        address: str(d.address, 200), amount: int(d.amount, 1, 1e9), payDate: isDate(d.payDate) ? d.payDate : '', treatment: str(d.treatment, 1000),
       });
+    }
+
+    // 환자 정보 저장 (주소·결제액·결제일·치료내용·카톡방 링크) + 직접 쓰는 진행 소식
+    if (req.method === 'POST' && p === '/api/herb/profile') {
+      if (needActor()) return;
+      const b = await readBody(req);
+      const patient = str(b.patient, 30);
+      if (!patient) return send(res, 400, { error: '환자 이름을 넣어 주세요.' });
+      if (typeof b.chatUrl === 'string' && b.chatUrl.trim() && !/^https:\/\//.test(b.chatUrl.trim())) return send(res, 400, { error: '카톡방 링크는 https:// 로 시작해야 해요.' });
+      setProfile(patient, b, by);
+      if (typeof b.logText === 'string' && b.logText.trim()) {
+        addLog(patient, [{ date: b.logDate, text: b.logText, kind: b.logKind, action: !!b.logAction }], by, '직접');
+        const cur = db.profiles[patient];
+        const d = isDate(b.logDate) ? b.logDate : kstDate();
+        if (b.contacted && (!cur.lastContact || d > cur.lastContact)) cur.lastContact = d;
+      }
+      if (typeof b.removeLog === 'string' && db.profiles[patient]) db.profiles[patient].log = (db.profiles[patient].log || []).filter((x) => x.id !== b.removeLog);
+      save();
+      return send(res, 200, db.profiles[patient] || {});
+    }
+
+    // 카톡방 캡처(여러 장) 또는 '대화 내보내기' 글을 읽어 진행 소식으로 정리
+    if (req.method === 'POST' && p === '/api/herb/chat') {
+      if (needActor()) return;
+      if (limited(ip, 'herbchat', 60, 3600 * 1000)) return send(res, 429, { error: '너무 많이 올렸어요. 잠시 후 다시 해주세요.' });
+      const b = await readBody(req, 20_000_000);
+      const patient = str(b.patient, 30);
+      if (!patient) return send(res, 400, { error: '환자 이름을 넣어 주세요.' });
+      const images = (Array.isArray(b.images) ? b.images : []).slice(0, 10).map((x) => String(x).replace(/^data:image\/\w+;base64,/, '')).filter((x) => x.length > 1000);
+      const text = typeof b.text === 'string' ? b.text.slice(-60000) : '';
+      if (!images.length && !text.trim()) return send(res, 400, { error: '캡처 사진이나 대화 글을 넣어 주세요.' });
+      const r = await photoRead.readChat({ images, text, patient, today: kstDate() });
+      if (!r.ok) return send(res, 422, { error: r.error });
+      const d = r.data;
+      const entries = Array.isArray(d.entries) ? d.entries : [];
+      const added = addLog(patient, entries, by, '카톡');
+      const cur = db.profiles[patient];
+      if (isDate(d.lastContact) && (!cur.lastContact || d.lastContact > cur.lastContact)) cur.lastContact = d.lastContact;
+      if (str(d.summary, 300)) { cur.summary = str(d.summary, 300); cur.summaryAt = now(); }
+      save();
+      const act = entries.filter((e) => e.action);
+      if (act.length) pushAll('💬 카톡: 연락 필요', `${maskName(patient)} — ${str(act[act.length - 1].text, 60)}`, by, 'chat-' + patient);
+      return send(res, 200, { added, profile: cur });
     }
 
     // 환자 연락처·수신동의
@@ -601,6 +691,7 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
       const ad = b.adConsent === true ? true : undefined;
       if (ph && /^01\d{8,9}$/.test(ph)) setContact(patient, ph, b.consent === true ? true : undefined, by, ad);
       else if (db.phones[patient]) setContact(patient, undefined, b.consent === true ? true : undefined, by, ad);
+      setProfile(patient, { address: b.address || undefined, treatment: b.treatment || undefined, amount: b.amount || undefined, payDate: b.payDate || undefined, chatUrl: b.chatUrl || undefined }, by);
       db.orders.push(o); rememberDosage(o); save();
       if (status === 'rx_ready') pushAll('🌿 조제할 약', `${who(o)} ${o.formula || ''} — 새 카드`, by, 'rx-' + o.id);
       const welcome = firstOfPatient && b.welcome !== false ? await notifyWelcome(o, by) : null;
@@ -801,10 +892,11 @@ ${shown.map((_, i) => `<img src="/p/${o.photoToken}/${i}.jpg" alt="조제 사진
     // 엑셀/구글시트로 옮길 수 있는 CSV
     if (req.method === 'GET' && p === '/api/herb/export.csv') {
       const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const rows = [['환자', '처방', '회차', '총회차', '구분', '수령방법', '상태', '조제담당', '보관위치', '송장번호', '메모', '최근변경', '최근변경자']];
+      const rows = [['환자', '처방', '회차', '총회차', '구분', '수령방법', '상태', '조제담당', '보관위치', '송장번호', '메모', '최근변경', '최근변경자', '주소', '결제액', '결제일', '치료내용', '마지막 연락']];
       for (const o of db.orders) {
         const last = o.history[o.history.length - 1] || {};
-        rows.push([o.patient, o.formula, o.round, o.total, o.kind, o.delivery, STATUSES[o.status], o.assignee, o.location, o.tracking || '', o.note, o.updatedAt, last.by]);
+        const pf = profileOf(o.patient) || {};
+        rows.push([o.patient, o.formula, o.round, o.total, o.kind, o.delivery, STATUSES[o.status], o.assignee, o.location, o.tracking || '', o.note, o.updatedAt, last.by, pf.address || '', pf.amount || '', pf.payDate || '', pf.treatment || '', pf.lastContact || '']);
       }
       const csv = '﻿' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
       res.writeHead(200, {
